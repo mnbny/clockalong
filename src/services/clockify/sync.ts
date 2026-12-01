@@ -99,7 +99,7 @@ function useClockifySyncData() {
   }
 }
 
-export function clockifyEntrySyncQueryOptions({
+function clockifyEntrySyncQueryOptions({
   userId,
   workspaceId,
   enabled,
@@ -298,7 +298,7 @@ export async function cacheClockifyEntryResult(
   return result.stored > 0
 }
 
-export function getClockifyEntrySyncStart(days: ClockifyEntrySyncDaysOption, now: Date) {
+function getClockifyEntrySyncStart(days: ClockifyEntrySyncDaysOption, now: Date) {
   const start = new Date(now)
   start.setDate(start.getDate() - days)
   return start

@@ -3,24 +3,13 @@ import type { SyncedGithubWorkItem } from './sync'
 import type { GithubCacheScope } from './work-item-cache'
 
 import { formatInternalRef, parseInternalRefs } from '../../utils/templates'
-import { type ClockifyWorkItemTimeSummaries, getClockifyEntryWorkItem } from '../clockify/work-item-summaries'
+import { type ClockifyWorkItemTimeSummaries } from '../clockify/work-item-summaries'
 
 export type GithubWorkItemWithTracking = SyncedGithubWorkItem & {
   lastTrackedAt: string | null
   totalTrackedAmount: number | null
   totalTrackedAmountCurrency: string | null
   totalTrackedSeconds: number | null
-}
-
-export function getClockifyEntryGithubWorkItem(
-  entry: TimeEntryWithRatesDtoV1 | null,
-  workItems: SyncedGithubWorkItem[],
-) {
-  return getClockifyEntryWorkItem({
-    entry,
-    getWorkItemInternalRef: getGithubWorkItemInternalRef,
-    workItems,
-  })
 }
 
 export function getGithubWorkItemInternalRef(workItem: Pick<SyncedGithubWorkItem, 'number' | 'repositoryFullName'>) {

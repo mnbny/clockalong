@@ -30,7 +30,7 @@ export function getClockifyPeriodRange(
   return { start: start.toDate(), end: end.toDate() }
 }
 
-export function getDayStart(date: Date) {
+function getDayStart(date: Date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate())
 }
 

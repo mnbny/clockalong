@@ -614,7 +614,7 @@ function getDownloadTimestamp(date: Date) {
     .replace(/[:.]/g, '-')
 }
 
-export async function createSettingsBackupSnapshot() {
+async function createSettingsBackupSnapshot() {
   const snapshot = await storage.getSnapshot()
 
   return Object.fromEntries(
@@ -660,7 +660,7 @@ function getSettingsImportDescription(importedCount: number, skippedCount: numbe
   return `${importedLabel}; ${skippedCount} unsupported setting${skippedCount === 1 ? '' : 's'} skipped`
 }
 
-export async function importSettingsBackup(snapshot: Record<string, unknown>) {
+async function importSettingsBackup(snapshot: Record<string, unknown>) {
   const importedKeys: SettingsBackupKey[] = []
   const skippedKeys: SettingsBackupKey[] = []
 
