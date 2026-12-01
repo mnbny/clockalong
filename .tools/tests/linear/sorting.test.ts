@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 test.each([
-  ['custom', ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']],
+  ['custom', ['A', 'B', 'C', 'D', 'E', 'G', 'F', 'H']],
   ['status', ['D', 'C', 'E', 'F', 'B', 'G', 'A', 'H']],
   ['created', ['H', 'G', 'F', 'E', 'D', 'C', 'B', 'A']],
   ['updated', ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']],

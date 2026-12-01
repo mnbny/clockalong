@@ -10,17 +10,16 @@ export type SortLinearTicketsOptions = {
   sortOrder: LinearTicketSortOrderOption
 }
 
-type RelevanceBucket = 'running' | 'recentlyTrackedOpen' | 'started' | 'unstarted' | 'backlog' | 'terminal'
-
 const recentTrackedWindowMs = 7 * 24 * 60 * 60 * 1000
 
-const relevanceBucketRank: Record<RelevanceBucket, number> = {
+const relevanceBucketRank = {
   running: 0,
   recentlyTrackedOpen: 1,
   started: 2,
   unstarted: 3,
   backlog: 4,
-  terminal: 5,
+  triage: 5,
+  terminal: 6,
 }
 
 const linearStatusTypeRank: Record<string, number> = {
@@ -81,7 +80,7 @@ function compareCustom(
   )
 }
 
-function getRelevanceBucket(ticket: LinearTicket, options: SortLinearTicketsOptions, now: number): RelevanceBucket {
+function getRelevanceBucket(ticket: LinearTicket, options: SortLinearTicketsOptions, now: number) {
   if (ticket.id === options.activeLinearIssueId) {
     return 'running'
   }
@@ -90,15 +89,16 @@ function getRelevanceBucket(ticket: LinearTicket, options: SortLinearTicketsOpti
     return 'terminal'
   }
 
-  const recentlyTracked = isRecentlyTracked(ticket, now)
+  if (isRecentlyTracked(ticket, now)) {
+    return 'recentlyTrackedOpen'
+  }
 
   switch (ticket.status.type) {
     case 'started':
     case 'unstarted':
-      return recentlyTracked ? 'recentlyTrackedOpen' : ticket.status.type
     case 'backlog':
     case 'triage':
-      return recentlyTracked ? 'recentlyTrackedOpen' : 'backlog'
+      return ticket.status.type
     default:
       return 'terminal'
   }
