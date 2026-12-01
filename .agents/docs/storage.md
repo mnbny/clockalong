@@ -12,11 +12,11 @@ Browser preview uses settings defaults. Provider caches remain subject to browse
 
 ## Settings transfer
 
-Export downloads the raw settings snapshot. Import applies only supported settings and leaves missing values unchanged. It ignores metadata, unknown keys, the notification snooze deadline, and the active Quick Timer association.
+Export downloads only supported settings. Import applies only supported settings and leaves missing values unchanged. It ignores metadata, unknown keys, the notification snooze deadline, and the active Quick Timer association.
 
-Reset first exports the same snapshot, then clears supported settings. It preserves credentials, provider caches, notification records, snooze state, and the active Quick Timer association.
+Reset first exports the same supported settings snapshot, then clears supported settings. It preserves credentials, provider caches, notification records, snooze state, and the active Quick Timer association.
 
-Quick Timer presets and saved form values can be restored. The raw export can contain temporary local state, but import does not restore that state. Secrets, notification records, and provider caches are outside settings backups.
+Quick Timer presets and saved form values can be restored. Secrets, notification records, temporary local state, and provider caches remain outside settings backups.
 
 Collapse duration, chunk size, and invoice exclusion settings participate in settings transfer and reset. Operation progress remains outside settings backups.
 
@@ -38,7 +38,7 @@ A complete provider fetch commits its applicable updates and deletions in one tr
 
 Dexie owns schema upgrades and live subscriptions. Upgrade failure rolls back the upgrade transaction. Local read errors expose retry; retry reopens the database before repeating the read.
 
-Clockify rows belong to a user and workspace. Linear rows belong to a verified viewer. GitHub reads apply selected repositories and enabled types. Tracking-provider disconnect clears its cached rows and invalidates in-flight writes.
+Clockify rows belong to a user and workspace. Linear rows belong to a verified viewer. GitHub reads apply selected repositories. Tracking-provider disconnect clears its cached rows and invalidates in-flight writes.
 
 ## Agent timer records
 

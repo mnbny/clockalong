@@ -4,7 +4,7 @@ Clockalong exposes local agent tools for tracking context, Clockify timer contro
 
 ## Public capabilities
 
-- Work discovery lists open Linear issues, GitHub issues and pull requests, and Quick Timer presets with tracked totals.
+- Work discovery lists open Linear issues, open GitHub pull requests, and Quick Timer presets with tracked totals.
 - Refresh synchronizes tracking data without listing work.
 - Tracking status, recent completed entries, and project listings provide cached Clockify context.
 - Timer actions start distinct timers from listed work items. A stop selects a timer by its Clockalong identity or its Clockify entry identity. A stop without an identity applies only when one timer runs.
@@ -67,7 +67,7 @@ Provider failures, offline pauses, and publication failures return errors rather
 
 Entry sync can succeed when invoice status is unavailable. Collapse excludes entries with unknown status while invoice protection is enabled.
 
-Repository choices, provider fetch limits, and list filters continue to apply. The snapshot capture time records assembly, not the last successful provider fetch. List reads check data revisions and scope to avoid combining incompatible results.
+Repository choices and list filters continue to apply. The snapshot capture time records assembly, not the last successful provider fetch. List reads check data revisions and scope to avoid combining incompatible results.
 
 Refresh, overlap repair, entry collapse, and Telegram sends have two-minute native deadlines. Other bridged commands use 30 seconds. A repair or collapse timeout can leave saved changes and an active operation.
 

@@ -16,7 +16,7 @@ The root shell owns window layout, the header, ordinary toasts, Telegram notific
 
 ## Data flow
 
-Background sync writes compact Clockify, Linear, and GitHub records to Dexie. Widgets read that database instead of fetching broad provider lists. Only the Linear closed-issue view loads its rows directly from Linear, one page at a time. Local queries retain results during display changes but clear them when their account or data scope changes.
+Background sync writes compact Clockify, Linear, and GitHub records to Dexie. Widgets read that database instead of fetching broad provider lists. Only the Linear and GitHub closed views load their rows directly from their providers, one page at a time. Local queries retain results during display changes but clear them when their account or data scope changes.
 
 The header and MCP share one full tracking sync. Concurrent callers share the operation. It refreshes enabled work sources, Clockify entries, the running timer, and reports. Failures and offline pauses remain explicit errors. Telegram uses separate scoped operations.
 

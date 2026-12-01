@@ -7,7 +7,7 @@ Clockify is the system of record for time entries, projects, workspaces, and rep
 ## Product vocabulary
 
 - Work source: an external provider or local preset that supplies trackable work.
-- Work item: a Linear issue, GitHub issue or pull request, or Quick Timer preset.
+- Work item: a Linear issue, GitHub pull request, or Quick Timer preset.
 - Internal reference: a stable marker in a Clockify description that identifies an external work item.
 - Tracked value: an amount calculated from tracked time and a Clockify hourly rate.
 - Notification: a retained incoming Telegram message with a local clear state.
