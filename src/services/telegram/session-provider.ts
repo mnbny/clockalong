@@ -15,8 +15,8 @@ import { TelegramNotificationCollector } from './notification-collector'
 import { TelegramNotificationStore } from './notification-store'
 import { type TelegramOperation, TelegramSession } from './session'
 
-// This run token never changes production clearing. Reloading only replays in opted-in development builds.
-const devReplayRun = Consts.dev && Consts.flags.telegramFeedReplay ? crypto.randomUUID() : undefined
+// This run token never changes production clearing. Each development reload replays the latest notifications.
+const devReplayRun = Consts.dev ? crypto.randomUUID() : undefined
 
 function useTelegramData() {
   const initialization = useAppInit()
@@ -46,7 +46,8 @@ function useTelegramData() {
       notificationStore,
       setNotificationError,
       devReplayRun,
-      (items, signal) => preparePaseoRuns(items, notificationStore.scope, signal),
+      // Development builds share the installed app's triggers but not its run history, so they never queue runs.
+      Consts.dev ? undefined : (items, signal) => preparePaseoRuns(items, notificationStore.scope, signal),
     )
     collector.current = next
     next.start()
