@@ -3,6 +3,7 @@ import { isTauri } from '@tauri-apps/api/core'
 import { liveQuery } from 'dexie'
 import { useEffect } from 'react'
 
+import { Consts } from '../lib/consts'
 import { queryKeys } from '../lib/query-client'
 import { db } from '../services/db'
 import { dispatchPaseoRuns } from '../services/paseo/automation'
@@ -22,7 +23,8 @@ export function usePaseoStatus() {
 export function usePaseoAutomation(scope: string | undefined, ready: boolean) {
   usePaseoStatus()
   useEffect(() => {
-    if (!scope || !ready || !isTauri()) return
+    // Development builds never launch automatic runs; their queue can hold messages the installed app already handled.
+    if (Consts.dev || !scope || !ready || !isTauri()) return
     let active = true
     let unlisten: (() => void) | undefined
     const drain = () => {
