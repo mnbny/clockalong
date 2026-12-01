@@ -70,6 +70,6 @@ The collapse badge appears when cached entries qualify or an unfinished operatio
 
 ## Local list behavior
 
-Widgets read saved work and time data reactively. Display-filter and sorting changes retain the last result until the next read completes. GitHub also retains rows during page changes. Changes to account, workspace, or repository scope clear the previous result.
+Widgets read saved work and time data reactively. Display-filter and sorting changes retain the last result until the next read completes. Changes to account, workspace, or repository scope clear the previous result.
 
-Local read failures remain visible with a retry action. Retained provider rows represent last-known data, not proof that every record was checked by the latest sync.
+Local read failures remain visible with a retry action. Each provider brief defines whether retained rows represent a full reconciled open set or a bounded lookback window.

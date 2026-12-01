@@ -32,12 +32,6 @@ Run tests at these checkpoints:
 
 ### Test Authoring
 
-Apply these criteria before adding a JavaScript, TypeScript, or Rust test:
-
-- Write tests only when they provide worthwhile protection against mistakes or regressions.
-- Protect meaningful behavior that is easy to get wrong or break.
-- Add protection that existing tests do not already provide.
-- Skip trivial or low-value tests, even if they cover something new.
-- Do not add tests just to increase test count or coverage.
+Use the woof token `code.conventions.general.meaningful_tests` to understand how to write tests.
 
 Keep JavaScript and TypeScript tests in `.tools/tests/`, grouped by feature. Use Vitest for the runner, assertions, mocks, and cleanup. Keep Rust tests on Cargo; private unit tests can stay beside their modules.
