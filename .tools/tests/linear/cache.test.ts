@@ -6,9 +6,13 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { createClockifyEntryCache } from '../../../src/services/clockify/entry-cache'
 import { DB } from '../../../src/services/db'
 import { createLinearTicketCache } from '../../../src/services/linear/ticket-cache'
-import { queryLinearMcpRows, queryLinearTickets } from '../../../src/services/linear/ticket-queries'
+import {
+  queryLinearMcpRows,
+  queryLinearSummaries,
+  queryLinearTickets,
+} from '../../../src/services/linear/ticket-queries'
 import { toLinearTicket } from '../../../src/services/linear/tickets'
-import { compareLinearTickets, isLinearTicketTerminal } from '../../../src/services/linear/tickets-sorting'
+import { compareLinearTickets } from '../../../src/services/linear/tickets-sorting'
 
 const caches: ReturnType<typeof createLinearTicketCache>[] = []
 function cache(name = crypto.randomUUID()) {
@@ -45,21 +49,25 @@ test('a failed transaction preserves saved tickets and cache metadata', async ()
   expect(await c.database.linearCacheMeta.get('state')).toEqual(before)
 })
 
-test('batch updates preserve first-seen order and the last payload for duplicate IDs', async () => {
+test('reconciliation deletes missing viewer rows, preserves first-seen order, and keeps the last payload for duplicate IDs', async () => {
   const c = cache()
+  const foreign = createLinearTicketCache(c.database)
+  await foreign.replace('other', [issue('other')], foreign.beginSync(), 'first')
   await c.replace('viewer', [issue('b'), issue('a')], c.beginSync(), 'first')
-  await c.replace(
+  const second = await c.replace(
     'viewer',
     [issue('c'), issue('a'), { ...issue('c'), title: 'Last payload' }, issue('d')],
     c.beginSync(),
     'second',
   )
-  const rows = await queryLinearMcpRows(c.database, 'viewer', 10, true, null, Infinity)
-  expect(rows.map(row => row.id)).toEqual(['b', 'a', 'c', 'd'])
+  expect(second).toEqual({ deleted: 1, stored: 3 })
+  const rows = await queryLinearMcpRows(c.database, 'viewer', 10, null, Infinity)
+  expect(rows.map(row => row.id)).toEqual(['a', 'c', 'd'])
   expect(rows.find(row => row.id === 'c')?.title).toBe('Last payload')
+  expect(await c.database.linearTickets.get(['other', 'other'])).toBeDefined()
 })
 
-test('MCP search applies viewer and closed filters before its output limit', async () => {
+test('MCP search applies viewer and open-only filters before its output limit', async () => {
   const c = cache()
   const rows = [
     ...Array.from({ length: 140 }, (_, index) => ({
@@ -72,48 +80,42 @@ test('MCP search applies viewer and closed filters before its output limit', asy
   await c.replace('viewer', rows, c.beginSync(), 'now')
   const foreign = createLinearTicketCache(c.database)
   await foreign.replace('other', [{ ...issue('foreign'), title: 'Needle' }], foreign.beginSync(), 'now')
-  expect((await queryLinearMcpRows(c.database, 'viewer', 1, false, 'nEeDlE', Infinity)).map(row => row.id)).toEqual([
+  expect((await queryLinearMcpRows(c.database, 'viewer', 1, 'nEeDlE', Infinity)).map(row => row.id)).toEqual([
     'hit-0',
     'hit-1',
   ])
-  expect((await queryLinearMcpRows(c.database, 'viewer', 1, true, 'nEeDlE', Infinity)).map(row => row.id)).toEqual([
-    'closed-0',
-    'closed-1',
-  ])
 })
 
-test.each(
-  (['alphabetical', 'created', 'custom', 'status', 'updated'] as const).flatMap(sortOrder =>
-    [false, true].map(showAll => ({ sortOrder, showAll })),
-  ),
-)('returns every matching ticket in $sortOrder order with showAll=$showAll', async ({ sortOrder, showAll }) => {
-  const c = cache()
-  const rows = Array.from({ length: 320 }, (_, i) =>
-    issue(
-      String(i).padStart(3, '0'),
-      i < 220 ? '2026-01-01T00:00:00Z' : '2026-01-02T00:00:00Z',
-      i % 5 === 0 ? 'completed' : 'started',
-    ),
-  )
-  await c.replace('viewer', rows, c.beginSync(), 'now')
-  const foreign = createLinearTicketCache(c.database)
-  await foreign.replace('other', [issue('foreign')], foreign.beginSync(), 'now')
-  const expected = rows
-    .map(toLinearTicket)
-    .filter(ticket => showAll || !isLinearTicketTerminal(ticket))
-    .sort((a, b) => compareLinearTickets(a, b, { sortOrder }, Date.parse('2026-01-10')))
-    .map(row => row.id)
-  const result = await queryLinearTickets(c.database, {
-    viewerId: 'viewer',
-    clockifyScope: null,
-    runningEntries: [],
-    sortOrder,
-    showAll,
-    now: new Date('2026-01-10'),
-  })
-  expect(result.rows.map(row => row.id)).toEqual(expected)
-  expect(result.rows).toHaveLength(showAll ? 320 : 256)
-})
+test.each(['alphabetical', 'created', 'custom', 'status', 'updated'] as const)(
+  'returns every stored ticket in %s order',
+  async sortOrder => {
+    const c = cache()
+    const states = ['started', 'unstarted', 'backlog', 'triage'] as const
+    const rows = Array.from({ length: 320 }, (_, i) =>
+      issue(
+        String(i).padStart(3, '0'),
+        i < 220 ? '2026-01-01T00:00:00Z' : '2026-01-02T00:00:00Z',
+        states[i % states.length],
+      ),
+    )
+    await c.replace('viewer', rows, c.beginSync(), 'now')
+    const foreign = createLinearTicketCache(c.database)
+    await foreign.replace('other', [issue('foreign')], foreign.beginSync(), 'now')
+    const expected = rows
+      .map(toLinearTicket)
+      .sort((a, b) => compareLinearTickets(a, b, { sortOrder }, Date.parse('2026-01-10')))
+      .map(row => row.id)
+    const result = await queryLinearTickets(c.database, {
+      viewerId: 'viewer',
+      clockifyScope: null,
+      runningEntries: [],
+      sortOrder,
+      now: new Date('2026-01-10'),
+    })
+    expect(result.rows.map(row => row.id)).toEqual(expected)
+    expect(result.rows).toHaveLength(320)
+  },
+)
 
 test('a newer sync aborts an in-progress write transaction', async () => {
   const c = cache()
@@ -127,8 +129,9 @@ test('a newer sync aborts an in-progress write transaction', async () => {
     }),
   )
   await expect(c.replace('viewer', [issue('stale')], c.beginSync(), 'old')).rejects.toThrow()
+  expect((await c.database.linearTickets.toArray()).map(row => row.id)).toEqual(['saved'])
   await c.replace('viewer', [issue('fresh')], current, 'new')
-  expect((await c.database.linearTickets.toArray()).map(row => row.id).sort()).toEqual(['fresh', 'saved'])
+  expect((await c.database.linearTickets.toArray()).map(row => row.id)).toEqual(['fresh'])
 })
 
 test('live relevance and summaries move with a tracked entry reference in the selected scope', async () => {
@@ -152,7 +155,6 @@ test('live relevance and summaries move with a tracked entry reference in the se
       clockifyScope: scope,
       runningEntries: [],
       sortOrder: 'custom',
-      showAll: true,
       now: new Date('2026-01-02'),
     }),
   ).subscribe(result => observed.push(result.rows.map(row => [row.id, row.totalTrackedSeconds])))
@@ -195,7 +197,6 @@ test('consecutive Clockify repairs finish while live Linear totals recompute', a
       clockifyScope: scope,
       runningEntries: [],
       sortOrder: 'custom',
-      showAll: true,
       now: new Date('2026-01-03'),
     }),
   ).subscribe({
@@ -216,4 +217,36 @@ test('consecutive Clockify repairs finish while live Linear totals recompute', a
   } finally {
     subscription.unsubscribe()
   }
+})
+
+test('closed ticket summaries resolve unstored references while honoring first known reference ownership', async () => {
+  const c = cache()
+  await c.replace('viewer', [issue('open-1')], c.beginSync(), 'now')
+  const clockify = createClockifyEntryCache(c.database)
+  const scope = { userId: 'user', workspaceId: 'workspace' }
+  const putEntry = (id: string, description: string, minutes: number) =>
+    clockify.upsert(
+      {
+        id,
+        ...scope,
+        description,
+        timeInterval: {
+          start: '2026-01-01T10:00:00Z',
+          end: new Date(Date.parse('2026-01-01T10:00:00Z') + minutes * 60_000).toISOString(),
+        },
+      },
+      scope,
+    )
+  await putEntry('closed-only', 'ref:linear:acme:TASK-closed-1', 30)
+  await putEntry('open-first', 'ref:linear:acme:TASK-open-1 ref:linear:acme:TASK-closed-1', 20)
+  await putEntry('closed-pair', 'ref:linear:acme:TASK-closed-1 ref:linear:acme:TASK-closed-2', 15)
+  await putEntry('unknown-first', 'ref:linear:acme:TASK-unknown ref:linear:acme:TASK-closed-2', 10)
+  const closedTickets = [
+    toLinearTicket(issue('closed-1', undefined, 'completed')),
+    toLinearTicket(issue('closed-2', undefined, 'canceled')),
+  ]
+  const summaries = await queryLinearSummaries(c.database, 'viewer', scope, closedTickets, [], new Date('2026-01-02'))
+  expect(summaries['closed-1']?.totalTrackedSeconds).toBe(2700)
+  expect(summaries['closed-2']?.totalTrackedSeconds).toBe(600)
+  expect((await c.database.linearTickets.toArray()).map(row => row.id)).toEqual(['open-1'])
 })

@@ -6,7 +6,7 @@ import type { LinearTicket } from './tickets'
 
 import Dexie from 'dexie'
 
-import { getInternalRefKeys } from '../../utils/templates'
+import { getInternalRefKeys, normalizeInternalRef } from '../../utils/templates'
 import { queryClockifySummaries } from '../clockify/entry-queries'
 import { getLinearTicketInternalRef } from '../clockify/ticket-summaries'
 import { resolveClockifyEntryOwners } from '../clockify/work-item-summaries'
@@ -18,7 +18,6 @@ type TicketQueryOptions = {
   clockifyScope: ClockifyScope | null
   runningEntries: TimeEntryWithRatesDtoV1[]
   sortOrder: LinearTicketSortOrderOption
-  showAll: boolean
   now: Date
   deadlineAt?: number
   signal?: AbortSignal
@@ -49,12 +48,17 @@ export function queryLinearSummaries(
     signal,
     entries => {
       checkDeadline(deadlineAt, signal)
-      return resolveLinearEntryOwners(database, viewerId, entries)
+      return resolveLinearEntryOwners(database, viewerId, entries, tickets)
     },
   )
 }
 
-export async function resolveLinearEntryOwners(database: DB, viewerId: string, entries: TimeEntryWithRatesDtoV1[]) {
+export async function resolveLinearEntryOwners(
+  database: DB,
+  viewerId: string,
+  entries: TimeEntryWithRatesDtoV1[],
+  additionalTickets: LinearTicket[] = [],
+) {
   const refs = [...new Set(entries.flatMap(entry => getInternalRefKeys(entry.description, 'linear')))]
   const matches = refs.length
     ? await database.linearTickets
@@ -62,11 +66,21 @@ export async function resolveLinearEntryOwners(database: DB, viewerId: string, e
         .anyOf(refs.map(ref => [viewerId, ref]))
         .toArray()
     : []
-  return resolveClockifyEntryOwners(entries, 'linear', new Map(matches.map(row => [row.refKey, row.id])))
+  const byRef = new Map<string, string>()
+  for (const ticket of additionalTickets) {
+    const refKey = normalizeInternalRef(getLinearTicketInternalRef(ticket))
+    if (!byRef.has(refKey)) {
+      byRef.set(refKey, ticket.id)
+    }
+  }
+  for (const row of matches) {
+    byRef.set(row.refKey, row.id)
+  }
+  return resolveClockifyEntryOwners(entries, 'linear', byRef)
 }
 
 export async function queryLinearTickets(database: DB, options: TicketQueryOptions) {
-  const { viewerId, clockifyScope, runningEntries, sortOrder, showAll, now, deadlineAt, signal } = options
+  const { viewerId, clockifyScope, runningEntries, sortOrder, now, deadlineAt, signal } = options
   const tickets = await database.transaction(
     'r',
     database.linearTickets,
@@ -92,9 +106,7 @@ export async function queryLinearTickets(database: DB, options: TicketQueryOptio
           .limit(128)
           .toArray()
         if (!batch.length) break
-        rows.push(
-          ...batch.map(row => toLinearTicket(row.ticket)).filter(ticket => showAll || !isLinearTicketTerminal(ticket)),
-        )
+        rows.push(...batch.map(row => toLinearTicket(row.ticket)))
         const last = batch[batch.length - 1]
         after = [last.sequence, last.id]
       }
@@ -117,7 +129,6 @@ export async function queryLinearMcpRows(
   database: DB,
   viewerId: string,
   limit: number,
-  includeClosed: boolean,
   search: string | null,
   deadlineAt: number,
   signal?: AbortSignal,
@@ -131,7 +142,7 @@ export async function queryLinearMcpRows(
       checkDeadline(deadlineAt, signal)
       const ticket = toLinearTicket(row.ticket)
       return (
-        (includeClosed || !isLinearTicketTerminal(ticket)) &&
+        !isLinearTicketTerminal(ticket) &&
         (!text || [ticket.title, ticket.identifier].some(value => value.toLowerCase().includes(text)))
       )
     })

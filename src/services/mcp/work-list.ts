@@ -103,7 +103,6 @@ export async function listMcpWork(
                 db,
                 capture.linearViewerId,
                 arguments_.limit,
-                arguments_.includeClosed,
                 arguments_.query,
                 deadlineAt,
                 signal,

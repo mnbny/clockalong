@@ -3,9 +3,9 @@ import type { ColumnDef } from '@tanstack/react-table'
 import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react'
 
 import { IconExternalLink, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useAppAuth } from '../hooks/useAppAuth'
 import { useClockifyTimerProject } from '../hooks/useClockifyTimerProject'
@@ -17,13 +17,14 @@ import { cacheClockifyEntryResult } from '../services/clockify/sync'
 import { getRunningClockifyTimeEntries, MissingClockifyProjectError } from '../services/clockify/time-entries'
 import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
-import { useLinearSync } from '../services/linear/sync'
-import { queryLinearTickets } from '../services/linear/ticket-queries'
+import { fetchClosedLinearTicketsPage, useLinearSync } from '../services/linear/sync'
+import { queryLinearSummaries, queryLinearTickets } from '../services/linear/ticket-queries'
 import {
   getLinearTicketSortOrderLabel,
   type LinearTicketSortOrderOption,
   linearTicketSortOrderOptions,
 } from '../services/linear/ticket-settings'
+import { toLinearTicket } from '../services/linear/tickets'
 import { createClockifyTimeEntryForTicket, stopClockifyTimerForEntry } from '../services/linear/timers'
 import { useStorage } from '../services/storage/useStorage'
 import { getContrastingColor } from '../utils/colors'
@@ -125,6 +126,7 @@ const ticketColumns: Array<ColumnDef<LinearTicket>> = [
   },
 ]
 
+const closedTicketColumns = ticketColumns.filter(column => column.id !== 'trackingAction')
 const ticketTableCoreRowModel = getCoreRowModel<LinearTicket>()
 const emptyLinearTickets: LinearTicket[] = []
 
@@ -147,12 +149,20 @@ function LinearWidgetContent() {
   const [clockifyDescriptionTemplate] = useStorage('clockifyDescriptionTemplate')
   const [clockifyDescriptionTemplateFallback] = useStorage('clockifyDescriptionTemplateFallback')
   const [linearTicketSortOrder, setLinearTicketSortOrder] = useStorage('linearTicketSortOrder')
-  const [showAllLinearTickets, setShowAllLinearTickets] = useState(false)
+  const [showClosedLinearTickets, setShowClosedLinearTickets] = useState(false)
   const linearSync = useLinearSync()
   const {
     viewerId: linearViewerId,
     queries: { syncQuery: linearSyncQuery },
   } = linearSync
+  const closedPaginationKey = `${showClosedLinearTickets}:${linearViewerId ?? ''}`
+  const [closedPagination, setClosedPagination] = useState({ key: closedPaginationKey, pageIndex: 0 })
+  const closedPageIndex = closedPagination.key === closedPaginationKey ? closedPagination.pageIndex : 0
+  useEffect(() => {
+    if (closedPagination.key !== closedPaginationKey) {
+      setClosedPagination({ key: closedPaginationKey, pageIndex: 0 })
+    }
+  }, [closedPagination.key, closedPaginationKey])
   const clockifyUserQuery = useQuery({
     queryKey: queryKeys.clockify.loggedUser,
     queryFn: () => clockify.getLoggedUser(),
@@ -196,27 +206,100 @@ function LinearWidgetContent() {
         clockifyScope: userId && workspaceId ? { userId, workspaceId } : null,
         runningEntries: runningEntry ? [runningEntry] : [],
         sortOrder: linearTicketSortOrder,
-        showAll: showAllLinearTickets,
         now: new Date(),
         signal,
       })
     },
-    [
-      linearViewerId,
-      clockifyUserQuery.data?.id,
-      selectedClockifyWorkspace?.id,
-      runningEntry,
-      linearTicketSortOrder,
-      showAllLinearTickets,
-    ],
+    [linearViewerId, clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id, runningEntry, linearTicketSortOrder],
   )
   const result = useDexieQuery(
     readTickets,
     JSON.stringify([linearViewerId, clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id]),
   )
-  const tickets = result.data?.rows ?? emptyLinearTickets
+  const closedTicketsQuery = useInfiniteQuery({
+    enabled: showClosedLinearTickets && Boolean(linearViewerId),
+    initialPageParam: null as string | null,
+    queryKey: queryKeys.linear.closedTickets({ params: { viewerId: linearViewerId ?? '' } }),
+    queryFn: ({ pageParam }) =>
+      fetchClosedLinearTicketsPage({
+        after: pageParam,
+        viewerId: linearViewerId!,
+      }),
+    getNextPageParam: lastPage => (lastPage.pageInfo.hasNextPage ? lastPage.pageInfo.endCursor : undefined),
+    staleTime: 60_000,
+  })
+  const closedPages = closedTicketsQuery.data?.pages
+  const loadedClosedPageCount = closedPages?.length ?? 0
+  const safeClosedPageIndex = Math.min(closedPageIndex, Math.max(0, loadedClosedPageCount - 1))
+  const currentClosedPage = closedPages?.[safeClosedPageIndex]
+  const closedPageTickets = useMemo(
+    () => currentClosedPage?.nodes.map(toLinearTicket) ?? emptyLinearTickets,
+    [currentClosedPage],
+  )
+  const hasPreviousClosedPage = safeClosedPageIndex > 0
+  const hasNextClosedPage = safeClosedPageIndex + 1 < loadedClosedPageCount || Boolean(closedTicketsQuery.hasNextPage)
+  const readClosedSummaries = useCallback(
+    (signal: AbortSignal) => {
+      const userId = clockifyUserQuery.data?.id
+      const workspaceId = selectedClockifyWorkspace?.id
+      if (!showClosedLinearTickets || !linearViewerId || !userId || !workspaceId || !closedPageTickets.length) {
+        return Promise.resolve(undefined)
+      }
+      return queryLinearSummaries(
+        db,
+        linearViewerId,
+        { userId, workspaceId },
+        closedPageTickets,
+        runningEntry ? [runningEntry] : [],
+        new Date(),
+        Infinity,
+        signal,
+      )
+    },
+    [
+      showClosedLinearTickets,
+      linearViewerId,
+      clockifyUserQuery.data?.id,
+      selectedClockifyWorkspace?.id,
+      closedPageTickets,
+      runningEntry,
+    ],
+  )
+  const closedSummariesResult = useDexieQuery(
+    readClosedSummaries,
+    JSON.stringify([
+      showClosedLinearTickets,
+      linearViewerId,
+      clockifyUserQuery.data?.id,
+      selectedClockifyWorkspace?.id,
+      safeClosedPageIndex,
+    ]),
+  )
+  const closedTickets = useMemo(() => {
+    const summaries = closedSummariesResult.data
+    if (!summaries) return closedPageTickets
+    return closedPageTickets.map(ticket => (summaries[ticket.id] ? { ...ticket, ...summaries[ticket.id] } : ticket))
+  }, [closedPageTickets, closedSummariesResult.data])
+  const tickets = showClosedLinearTickets ? closedTickets : (result.data?.rows ?? emptyLinearTickets)
   const runningEntryId = runningEntry?.id ?? null
-  const activeLinearIssueId = result.data?.activeId
+  const activeLinearIssueId = showClosedLinearTickets ? undefined : result.data?.activeId
+  const fetchAndAdvanceClosedPage = async (nextIndex: number) => {
+    if (closedTicketsQuery.isFetchingNextPage || !closedTicketsQuery.hasNextPage) return
+    const requestKey = closedPaginationKey
+    const nextResult = await closedTicketsQuery.fetchNextPage()
+    if (!nextResult.isError && (nextResult.data?.pages.length ?? 0) > nextIndex) {
+      setClosedPagination(current => (current.key === requestKey ? { key: requestKey, pageIndex: nextIndex } : current))
+    }
+  }
+  const handleNextClosedPage = async () => {
+    if (closedTicketsQuery.isFetchingNextPage) return
+    const nextIndex = safeClosedPageIndex + 1
+    if (nextIndex < loadedClosedPageCount) {
+      setClosedPagination({ key: closedPaginationKey, pageIndex: nextIndex })
+      return
+    }
+    await fetchAndAdvanceClosedPage(nextIndex)
+  }
   const startTrackingMutation = useMutation({
     mutationFn: async (ticket: LinearTicket) => {
       clockifyTimerLog('start mutation requested', {
@@ -363,7 +446,7 @@ function LinearWidgetContent() {
     [activeLinearIssueId, handleStartTracking, handleStopTracking, pendingTicketId, stoppingTicketId],
   )
   const table = useReactTable({
-    columns: ticketColumns,
+    columns: showClosedLinearTickets ? closedTicketColumns : ticketColumns,
     data: tickets,
     getCoreRowModel: ticketTableCoreRowModel,
     meta: tableMeta,
@@ -382,40 +465,44 @@ function LinearWidgetContent() {
           </div>
 
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-4">
-            <label
-              className="flex h-8 cursor-pointer items-center gap-2 text-xs"
-              title="Show completed, canceled, duplicate, and unknown-status tickets">
+            <label className="flex h-8 cursor-pointer items-center gap-2 text-xs" title="Show Closed Linear tickets">
               <input
-                aria-label="Show all Linear tickets, including terminal states"
-                checked={showAllLinearTickets}
+                aria-label="Show Closed Linear tickets"
+                checked={showClosedLinearTickets}
                 className="toggle toggle-primary toggle-xs"
                 type="checkbox"
-                onChange={event => setShowAllLinearTickets(event.currentTarget.checked)}
+                onChange={event => {
+                  const checked = event.currentTarget.checked
+                  setShowClosedLinearTickets(checked)
+                  if (checked) setManualTicket(null)
+                }}
               />
-              <span className="whitespace-nowrap">Show all</span>
+              <span className="whitespace-nowrap">Show Closed</span>
             </label>
-            <label className="w-36">
-              <select
-                aria-label="Ticket sort order"
-                className="select select-sm select-bordered w-full"
-                value={linearTicketSortOrder}
-                onChange={event =>
-                  void setLinearTicketSortOrder(event.currentTarget.value as LinearTicketSortOrderOption)
-                }>
-                {linearTicketSortOrderOptions.map(option => (
-                  <option key={option} value={option}>
-                    {getLinearTicketSortOrderLabel(option)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {!showClosedLinearTickets && (
+              <label className="w-36">
+                <select
+                  aria-label="Ticket sort order"
+                  className="select select-sm select-bordered w-full"
+                  value={linearTicketSortOrder}
+                  onChange={event =>
+                    void setLinearTicketSortOrder(event.currentTarget.value as LinearTicketSortOrderOption)
+                  }>
+                  {linearTicketSortOrderOptions.map(option => (
+                    <option key={option} value={option}>
+                      {getLinearTicketSortOrderLabel(option)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
         </header>
 
         <div className="overflow-x-auto">
           <table className="table-zebra table-sm table w-full table-fixed">
             <colgroup>
-              <col className="w-14" />
+              {!showClosedLinearTickets && <col className="w-14" />}
               <col className="w-24" />
               <col className="w-32" />
               <col className="w-full" />
@@ -455,13 +542,13 @@ function LinearWidgetContent() {
           </table>
         </div>
 
-        {linearSyncQuery.isLoading && (
+        {!showClosedLinearTickets && linearSyncQuery.isLoading && (
           <div className="grid min-h-48 place-items-center">
             <span className="loading loading-spinner loading-md" />
           </div>
         )}
 
-        {!!result.error && (
+        {!showClosedLinearTickets && !!result.error && (
           <div role="alert" className="text-error px-4 py-2 text-sm">
             Could not load Linear tickets. {getErrorMessage(result.error)}{' '}
             <button className="btn btn-sm" type="button" onClick={result.retry}>
@@ -470,15 +557,97 @@ function LinearWidgetContent() {
           </div>
         )}
 
-        {linearSyncQuery.isError && (
+        {!showClosedLinearTickets && linearSyncQuery.isError && (
           <div className="text-error grid min-h-48 place-items-center px-4 text-center text-sm">
             Could not load Linear tickets.
           </div>
         )}
 
-        {linearSyncQuery.isSuccess && !!linearViewerId && !!result.data && !result.error && tickets.length === 0 && (
-          <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
-            No assigned tickets found.
+        {!showClosedLinearTickets &&
+          linearSyncQuery.isSuccess &&
+          !!linearViewerId &&
+          !!result.data &&
+          !result.error &&
+          tickets.length === 0 && (
+            <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
+              No assigned tickets found.
+            </div>
+          )}
+
+        {showClosedLinearTickets &&
+          (linearSyncQuery.isLoading ||
+            (!!linearViewerId &&
+              (closedTicketsQuery.isPending || (closedTicketsQuery.isFetching && !currentClosedPage)))) && (
+            <div className="grid min-h-48 place-items-center">
+              <span className="loading loading-spinner loading-md" />
+            </div>
+          )}
+
+        {showClosedLinearTickets && !!closedSummariesResult.error && (
+          <div role="alert" className="text-error px-4 py-2 text-sm">
+            Could not load Clockify totals. {getErrorMessage(closedSummariesResult.error)}{' '}
+            <button className="btn btn-sm" type="button" onClick={closedSummariesResult.retry}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {showClosedLinearTickets && !linearViewerId && linearSyncQuery.isError && (
+          <div role="alert" className="text-error grid min-h-48 place-items-center gap-2 px-4 text-center text-sm">
+            <span>Could not load closed Linear tickets.</span>
+            <button className="btn btn-sm" type="button" onClick={() => void linearSync.syncNow()}>
+              Retry
+            </button>
+          </div>
+        )}
+
+        {showClosedLinearTickets &&
+          !!linearViewerId &&
+          closedTicketsQuery.isError &&
+          !closedTicketsQuery.isFetching && (
+            <div role="alert" className="text-error px-4 py-2 text-sm">
+              Could not load closed Linear tickets. {getErrorMessage(closedTicketsQuery.error)}{' '}
+              <button
+                className="btn btn-sm"
+                type="button"
+                onClick={() =>
+                  void (closedTicketsQuery.isFetchNextPageError
+                    ? fetchAndAdvanceClosedPage(loadedClosedPageCount)
+                    : closedTicketsQuery.refetch())
+                }>
+                Retry
+              </button>
+            </div>
+          )}
+
+        {showClosedLinearTickets &&
+          !!linearViewerId &&
+          !!currentClosedPage &&
+          !closedTicketsQuery.isError &&
+          tickets.length === 0 && (
+            <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
+              No closed tickets found.
+            </div>
+          )}
+
+        {showClosedLinearTickets && !!currentClosedPage && (hasPreviousClosedPage || hasNextClosedPage) && (
+          <div className="flex justify-end gap-2 p-3">
+            <button
+              className="btn btn-sm"
+              type="button"
+              disabled={closedTicketsQuery.isFetchingNextPage || !hasPreviousClosedPage}
+              onClick={() =>
+                setClosedPagination({ key: closedPaginationKey, pageIndex: Math.max(0, safeClosedPageIndex - 1) })
+              }>
+              Previous
+            </button>
+            <button
+              className="btn btn-sm"
+              type="button"
+              disabled={closedTicketsQuery.isFetchingNextPage || !hasNextClosedPage}
+              onClick={() => void handleNextClosedPage()}>
+              Next
+            </button>
           </div>
         )}
       </div>
