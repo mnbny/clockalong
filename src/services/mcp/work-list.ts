@@ -1,14 +1,12 @@
 import type { BuildMcpSnapshotInput, McpTrackableWorkRow } from './snapshot'
 
 import { queryClient, queryKeys } from '../../lib/query-client'
-import { getInternalRefKeys } from '../../utils/templates'
 import { queryClockifySummaries } from '../clockify/entry-queries'
-import { resolveClockifyEntryOwners } from '../clockify/work-item-summaries'
 import { selectClockifyWorkspace } from '../clockify/workspaces'
 import { db } from '../db'
-import { isGithubItemInScope } from '../github/work-item-cache'
-import { queryGithubWorkItems } from '../github/work-item-queries'
-import { getGithubWorkItemInternalRef } from '../github/work-item-summaries'
+import { githubWorkItemCache, normalizeGithubScopeSignature } from '../github/work-item-cache'
+import { readGithubWorkItems } from '../github/work-item-queries'
+import { getGithubWorkItemInternalRef, resolveGithubClockifyEntryOwners } from '../github/work-item-summaries'
 import { linearTicketCache } from '../linear/ticket-cache'
 import { queryLinearMcpRows, queryLinearSummaries } from '../linear/ticket-queries'
 import { storage } from '../storage/config'
@@ -19,7 +17,6 @@ export type McpListWorkArguments = {
   capturedAt: string
   source: 'github' | 'linear' | 'quick_timer' | null
   query: string | null
-  includeClosed: boolean
   limit: number
 }
 
@@ -42,6 +39,11 @@ export async function listMcpWork(
       input.clockifyConnected && user?.id && workspace?.id
         ? capture?.scope?.userId !== user.id || capture?.scope?.workspaceId !== workspace.id
         : Boolean(capture?.scope)
+    const currentGithubRepositories = input.githubConnected
+      ? (await storage.get('githubSelectedRepositories', { throwOnError: true }))
+          .map(repository => repository.fullName)
+          .sort()
+      : []
     if (
       !capture ||
       capture.githubConnected !== Boolean(input.githubConnected) ||
@@ -49,37 +51,32 @@ export async function listMcpWork(
       capture.linearConnected !== Boolean(input.linearConnected) ||
       scopeChanged ||
       capture.linearLifecycle !== linearTicketCache.getLifecycle() ||
-      (input.linearConnected && capture.linearViewerId !== linearTicketCache.getViewer())
+      (input.linearConnected && capture.linearViewerId !== linearTicketCache.getViewer()) ||
+      capture.githubLifecycle !== githubWorkItemCache.getLifecycle() ||
+      (input.githubConnected && capture.githubViewerId !== (githubWorkItemCache.getViewer()?.id ?? null)) ||
+      (input.githubConnected && !areStringArraysEqual(capture.githubRepositories, currentGithubRepositories))
     ) {
       capturedAt = (await publishMcpSnapshot(input, { deadlineAt, signal })).capturedAt
       capture = getMcpCapture(capturedAt)!
     }
     const wantsLinear = Boolean(input.linearConnected && (!arguments_.source || arguments_.source === 'linear'))
     if (wantsLinear && !capture.linearViewerId) throw new Error('Linear viewer is not ready; refresh and retry')
+    const wantsGithub = Boolean(input.githubConnected && (!arguments_.source || arguments_.source === 'github'))
+    const githubScopeSignature = normalizeGithubScopeSignature(capture.githubRepositories)
+    if (
+      wantsGithub &&
+      capture.githubRepositories.length > 0 &&
+      (!capture.githubViewerId || !githubWorkItemCache.matchesCommitted(githubScopeSignature, capture.githubViewerId))
+    ) {
+      throw new Error('GitHub sync is not ready; refresh and retry')
+    }
     const otherRows = capture.rows.filter(row => {
       if (arguments_.source && row.source !== arguments_.source) return false
-      if (!arguments_.includeClosed && row.isClosed) return false
+      if (row.isClosed) return false
       const text = arguments_.query?.toLowerCase()
       return !text || [row.title, row.identifier, row.repository].some(value => value?.toLowerCase().includes(text))
     })
-    const [repositories, visibleWorkItemTypes] =
-      input.githubConnected && (!arguments_.source || arguments_.source === 'github')
-        ? await Promise.all([storage.get('githubSelectedRepositories'), storage.get('githubVisibleWorkItemTypes')])
-        : ([[], { issues: false, pullRequests: false }] as const)
-    const githubScope = { repositories: repositories.map(repository => repository.fullName), visibleWorkItemTypes }
-    const githubPage =
-      input.githubConnected && (!arguments_.source || arguments_.source === 'github')
-        ? await queryGithubWorkItems(db, {
-            scope: githubScope,
-            showAll: true,
-            showClosed: arguments_.includeClosed,
-            closedCaseInsensitive: true,
-            search: arguments_.query ?? undefined,
-            limit: arguments_.limit + 1,
-            deadlineAt,
-            signal,
-          })
-        : null
+    const githubScope = { repositories: capture.githubRepositories }
     const result = await db.transaction(
       'r',
       [
@@ -89,11 +86,19 @@ export async function listMcpWork(
         db.linearTickets,
         db.linearCacheMeta,
         db.githubWorkItems,
+        db.githubWorkItemIndex,
+        db.githubCacheMeta,
       ],
       async () => {
         if (
           ((await db.clockifyCacheMeta.get('revision'))?.revision ?? 0) !== capture.revision ||
-          ((await db.linearCacheMeta.get('state'))?.revision ?? 0) !== capture.linearRevision
+          ((await db.linearCacheMeta.get('state'))?.revision ?? 0) !== capture.linearRevision ||
+          ((await db.githubCacheMeta.get('revision'))?.revision ?? 0) !== capture.githubRevision ||
+          capture.githubLifecycle !== githubWorkItemCache.getLifecycle() ||
+          (input.githubConnected && capture.githubViewerId !== (githubWorkItemCache.getViewer()?.id ?? null)) ||
+          (wantsGithub &&
+            capture.githubRepositories.length > 0 &&
+            !githubWorkItemCache.matchesCommitted(githubScopeSignature, capture.githubViewerId))
         )
           return null
         const running = capture.runningEntry ? [capture.runningEntry] : []
@@ -121,6 +126,17 @@ export async function listMcpWork(
                 signal,
               )
             : {}
+        const githubPage =
+          wantsGithub && capture.githubRepositories.length > 0
+            ? await readGithubWorkItems(db, {
+                scope: githubScope,
+                showAll: true,
+                search: arguments_.query ?? undefined,
+                limit: arguments_.limit + 1,
+                deadlineAt,
+                signal,
+              })
+            : null
         const githubSummaries =
           capture.scope && githubPage?.rows.length
             ? await queryClockifySummaries(
@@ -135,25 +151,25 @@ export async function listMcpWork(
                 signal,
                 async entries => {
                   if (signal?.aborted || Date.now() >= deadlineAt) throw new Error('MCP request timed out or cancelled')
-                  const refs = [...new Set(entries.flatMap(entry => getInternalRefKeys(entry.description, 'github')))]
-                  const items = refs.length ? await db.githubWorkItems.where('refKey').anyOf(refs).toArray() : []
-                  return resolveClockifyEntryOwners(
-                    entries,
-                    'github',
-                    new Map(
-                      items.filter(item => isGithubItemInScope(item, githubScope)).map(item => [item.refKey, item.id]),
-                    ),
-                  )
+                  return resolveGithubClockifyEntryOwners(entries, githubScope)
                 },
               )
             : {}
-        return { linear, linearSummaries, githubSummaries }
+        return { linear, linearSummaries, githubPage, githubSummaries }
       },
     )
+    const latestGithubRepositories = input.githubConnected
+      ? (await storage.get('githubSelectedRepositories', { throwOnError: true }))
+          .map(repository => repository.fullName)
+          .sort()
+      : []
     if (
       !result ||
       capture.linearLifecycle !== linearTicketCache.getLifecycle() ||
-      (input.linearConnected && capture.linearViewerId !== linearTicketCache.getViewer())
+      (input.linearConnected && capture.linearViewerId !== linearTicketCache.getViewer()) ||
+      capture.githubLifecycle !== githubWorkItemCache.getLifecycle() ||
+      (input.githubConnected && capture.githubViewerId !== (githubWorkItemCache.getViewer()?.id ?? null)) ||
+      (input.githubConnected && !areStringArraysEqual(capture.githubRepositories, latestGithubRepositories))
     ) {
       capturedAt = (await publishMcpSnapshot(input, { deadlineAt, signal })).capturedAt
       continue
@@ -165,9 +181,9 @@ export async function listMcpWork(
       result.linearSummaries,
       running?.source === 'linear' ? running.sourceId : null,
     )
-    const githubRows = githubPage
+    const githubRows = result.githubPage
       ? buildGithubWorkRows(
-          githubPage.rows,
+          result.githubPage.rows,
           result.githubSummaries,
           running?.source === 'github' ? running.sourceId : null,
         )
@@ -179,7 +195,7 @@ export async function listMcpWork(
     ]
     return {
       capturedAt,
-      truncated: Boolean(githubPage?.hasMore) || rows.length > arguments_.limit,
+      truncated: Boolean(result.githubPage?.hasMore) || rows.length > arguments_.limit,
       rows: rows.slice(0, arguments_.limit).map(({ isClosed: _isClosed, ...row }) => ({
         ...row,
         isRunning:
@@ -189,4 +205,8 @@ export async function listMcpWork(
     }
   }
   throw new Error('Tracking data changed during capture; retry the request')
+}
+
+function areStringArraysEqual(left: readonly string[], right: readonly string[]) {
+  return left.length === right.length && left.every((value, index) => value === right[index])
 }

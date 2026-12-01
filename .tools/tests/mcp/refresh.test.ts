@@ -89,7 +89,7 @@ test('refresh publishes current provider caches and Clockify reads before comple
       await githubWorkItemCache.replace(
         [
           {
-            id: 'owner/repo:pr:123',
+            id: 'owner/repo:pullRequest:123',
             type: 'pullRequest',
             number: 123,
             title: 'New PR',
@@ -107,8 +107,9 @@ test('refresh publishes current provider caches and Clockify reads before comple
             item: { labels: [] },
           },
         ],
-        githubWorkItemCache.beginSync(),
-        { repositories: ['owner/repo'], visibleWorkItemTypes: { issues: true, pullRequests: true } },
+        githubWorkItemCache.beginSync(['owner/repo']),
+        { repositories: ['owner/repo'] },
+        { avatarUrl: null, id: 1, login: 'viewer' },
       )
       await linearTicketCache.replace(
         'viewer',
@@ -177,23 +178,26 @@ test('refresh publishes current provider caches and Clockify reads before comple
 test('refreshed GitHub list uses the Clockify state captured after sync, not stale React input', async () => {
   const providerRead = vi.spyOn(clockify, 'getTimeEntries')
   const item = {
-    id: 'owner/repo:issue:1',
-    type: 'issue' as const,
+    id: 'owner/repo:pullRequest:1',
+    type: 'pullRequest' as const,
     number: 1,
-    title: 'Fresh issue',
-    url: 'https://github.com/owner/repo/issues/1',
+    title: 'Fresh PR',
+    url: 'https://github.com/owner/repo/pull/1',
     repositoryFullName: 'owner/repo',
     repositoryOwner: 'owner',
     repositoryUrl: 'https://github.com/owner/repo',
     author: null,
     authorAvatarUrl: null,
+    baseBranch: 'main',
+    headBranch: 'feature',
     state: 'open',
     updatedAt: '2026-01-01',
     syncedAt: '2026-01-01',
     item: { labels: [] },
   }
-  const scope = { repositories: ['owner/repo'], visibleWorkItemTypes: { issues: true, pullRequests: true } }
-  const ref = 'ref:github:owner/repo:issue:1'
+  const scope = { repositories: ['owner/repo'] }
+  const viewer = { avatarUrl: null, id: 1, login: 'viewer' }
+  const ref = 'ref:github:owner/repo:pr:1'
   const completedStart = new Date(Date.now() - 1_200_000).toISOString()
   const completedEnd = new Date(Date.now() - 600_000).toISOString()
   const runningStart = new Date(Date.now() - 60_000).toISOString()
@@ -255,15 +259,13 @@ test('refreshed GitHub list uses the Clockify state captured after sync, not sta
     quickTimers: [{ id: 'quick', name: 'Coffee', icon: '', descriptionTemplate: 'Coffee' }],
   }
   try {
-    await githubWorkItemCache.replace([item], githubWorkItemCache.beginSync(), scope)
+    await githubWorkItemCache.replace([item], githubWorkItemCache.beginSync(scope.repositories), scope, viewer)
     const refresh = await refreshMcpSnapshot(() => stale)
     const list = await listMcpWork(
       {
         capturedAt: published.capturedAt,
-
         source: null,
         query: null,
-        includeClosed: false,
         limit: 10,
       },
       stale,
@@ -284,10 +286,8 @@ test('refreshed GitHub list uses the Clockify state captured after sync, not sta
     const rebuilt = await listMcpWork(
       {
         capturedAt: list.capturedAt,
-
         source: null,
         query: null,
-        includeClosed: false,
         limit: 10,
       },
       stale,
@@ -351,16 +351,18 @@ test('queued captures read the latest scope and cancelled captures do not publis
 
 test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async () => {
   const item = {
-    id: 'owner/repo:issue:1',
-    type: 'issue' as const,
+    id: 'owner/repo:pullRequest:1',
+    type: 'pullRequest' as const,
     number: 1,
-    title: 'Issue',
-    url: 'https://example.test',
+    title: 'Pull request',
+    url: 'https://github.com/owner/repo/pull/1',
     repositoryFullName: 'owner/repo',
     repositoryOwner: 'owner',
-    repositoryUrl: 'https://example.test',
+    repositoryUrl: 'https://github.com/owner/repo',
     author: null,
     authorAvatarUrl: null,
+    baseBranch: 'main',
+    headBranch: 'feature',
     state: 'open',
     updatedAt: '2026-01-01',
     syncedAt: '2026-01-01',
@@ -372,8 +374,9 @@ test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async ()
     name: 'repo',
     owner: 'owner',
     private: false,
-    url: 'https://example.test',
+    url: 'https://github.com/owner/repo',
   }
+  const viewer = { avatarUrl: null, id: 1, login: 'viewer' }
   vi.spyOn(storage, 'get').mockImplementation(async key =>
     key === 'githubSelectedRepositories' ? [repo] : storage.config[key].default,
   )
@@ -404,7 +407,7 @@ test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async ()
     linearTicketCache.beginSync(),
     '',
   )
-  const scope = { repositories: ['owner/repo'], visibleWorkItemTypes: { issues: true, pullRequests: true } }
+  const scope = { repositories: ['owner/repo'] }
   const put = async (id: string, description: string, minutes: number) =>
     cacheClockifyEntryResult({
       id,
@@ -417,15 +420,15 @@ test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async ()
       },
     })
   try {
-    await githubWorkItemCache.replace([item], githubWorkItemCache.beginSync(), scope)
+    await githubWorkItemCache.replace([item], githubWorkItemCache.beginSync(scope.repositories), scope, viewer)
     await put('linear-1', 'ref:linear:team:TASK-1', 10)
-    await put('github-1', 'ref:github:owner/repo:issue:1', 20)
+    await put('github-1', 'ref:github:owner/repo:pr:1', 20)
     const input = { clockifyConnected: true, githubConnected: true, linearConnected: true }
     const snapshot = await publishMcpSnapshot(input)
     await put('linear-2', 'ref:linear:team:TASK-1', 5)
-    await put('github-2', 'ref:github:owner/repo:issue:1', 5)
+    await put('github-2', 'ref:github:owner/repo:pr:1', 5)
     const list = await listMcpWork(
-      { capturedAt: snapshot.capturedAt, source: null, query: null, includeClosed: false, limit: 10 },
+      { capturedAt: snapshot.capturedAt, source: null, query: null, limit: 10 },
       input,
       Date.now() + 5000,
     )
@@ -435,6 +438,163 @@ test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async ()
   } finally {
     await githubWorkItemCache.clear()
   }
+})
+
+test('a running PR timer and recent completed PR entry keep attribution and remain stoppable after the PR merges and is evicted', async () => {
+  const { executeMcpCommand } = await import('../../../src/services/mcp/commands')
+  const clockifyAuth = await import('../../../src/services/clockify/auth')
+  const clockifyClient = await import('../../../src/services/clockify/client')
+  const scope = { userId: 'user', workspaceId: 'workspace' }
+  const startedAt = new Date(Date.now() - 120_000).toISOString()
+  const completedStart = new Date(Date.now() - 600_000).toISOString()
+  const completedEnd = new Date(Date.now() - 300_000).toISOString()
+  const prId = 'owner/repo:pullRequest:42'
+  const repo = {
+    fullName: 'owner/repo',
+    id: 1,
+    name: 'repo',
+    owner: 'owner',
+    private: false,
+    url: 'https://github.com/owner/repo',
+  }
+  vi.spyOn(storage, 'get').mockImplementation(async key =>
+    key === 'githubSelectedRepositories' ? [repo] : storage.config[key].default,
+  )
+  vi.spyOn(mcp, 'publishSnapshot').mockResolvedValue()
+  vi.spyOn(clockifyAuth, 'getTauriClockifyApiKey').mockResolvedValue({ apiKey: 'test-key' })
+  vi.spyOn(clockifyClient, 'createClockifyClient').mockReturnValue(clockify)
+  queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user', activeWorkspace: 'workspace' })
+  queryClient.setQueryData(queryKeys.clockify.workspaces, [{ id: 'workspace' }])
+
+  // PR #42 was merged and evicted from Dexie (githubWorkItems is empty).
+  await githubWorkItemCache.replace(
+    [],
+    githubWorkItemCache.beginSync(['owner/repo']),
+    { repositories: ['owner/repo'] },
+    { avatarUrl: null, id: 1, login: 'viewer' },
+  )
+  await cacheClockifyEntryResult({
+    description: 'PR#42: Merged work [ref:github:owner/repo:pr:42]',
+    id: 'completed-pr-42',
+    timeInterval: { end: completedEnd, start: completedStart },
+    userId: 'user',
+    workspaceId: 'workspace',
+  })
+  // 1. Owned timer (even without ref in description) keeps saved source & stopArguments { timerId } and is stoppable.
+  queryClient.setQueryData(queryKeys.clockify.runningEntry({ params: scope }), [
+    {
+      ...scope,
+      description: 'Custom description without ref',
+      id: 'running-owned',
+      timeInterval: { start: startedAt },
+    },
+  ])
+  await db.trackedTimers.put({
+    ...scope,
+    body: { description: 'Custom description without ref', start: startedAt },
+    callerId: 'agent',
+    endedAt: null,
+    entryId: 'running-owned',
+    error: null,
+    mode: 'clockify',
+    projectName: 'Project',
+    source: 'github',
+    sourceId: prId,
+    startedAt,
+    state: 'active',
+    timerId: 'pr-timer',
+    uncertain: false,
+  })
+  const ownedSnapshot = await publishMcpSnapshot({ clockifyConnected: true, githubConnected: true })
+  expect(ownedSnapshot.trackingStatus.running).toMatchObject({
+    entryId: 'running-owned',
+    source: 'github',
+    sourceId: prId,
+    stopArguments: { timerId: 'pr-timer' },
+  })
+  expect(ownedSnapshot.recentEntries['1']).toEqual([
+    expect.objectContaining({ entryId: 'completed-pr-42', source: 'github', sourceId: prId }),
+  ])
+
+  // Stop owned timer by timerId after PR #42 was evicted.
+  vi.spyOn(clockify, 'getTimeEntry').mockResolvedValue({
+    ...scope,
+    description: 'Custom description without ref',
+    id: 'running-owned',
+    timeInterval: { start: startedAt },
+  })
+  vi.spyOn(clockify, 'updateTimeEntry').mockResolvedValue({
+    ...scope,
+    description: 'Custom description without ref',
+    id: 'running-owned',
+    timeInterval: { end: new Date().toISOString(), start: startedAt },
+  })
+  const stopOwned = await executeMcpCommand(
+    { arguments: { timerId: 'pr-timer' }, requestId: 'stop-owned', tool: 'stop_timer' },
+    {
+      clockifyConnected: true,
+      clockifyTimerProject: {
+        projectId: 'project',
+        projectName: 'Project',
+        workspaceId: 'workspace',
+        workspaceName: 'Workspace',
+      },
+      githubConnected: true,
+      githubViewerId: 1,
+      linearConnected: false,
+      linearViewerId: null,
+      runningEntry: null,
+    },
+  )
+  expect(stopOwned).toMatchObject({ ok: true, result: { entryId: 'running-owned', timerId: 'pr-timer' } })
+
+  // 2. Unowned running entry carrying valid in-scope PR ref keeps attribution & stopArguments { entryId } and is stoppable.
+  await db.trackedTimers.clear()
+  queryClient.setQueryData(queryKeys.clockify.runningEntry({ params: scope }), [
+    {
+      ...scope,
+      description: 'PR#42 [ref:github:owner/repo:pr:42]',
+      id: 'running-unowned',
+      timeInterval: { start: startedAt },
+    },
+  ])
+  const unownedSnapshot = await publishMcpSnapshot({ clockifyConnected: true, githubConnected: true })
+  expect(unownedSnapshot.trackingStatus.running).toMatchObject({
+    entryId: 'running-unowned',
+    source: 'github',
+    sourceId: prId,
+    stopArguments: { entryId: 'running-unowned' },
+  })
+  vi.spyOn(clockify, 'getTimeEntry').mockResolvedValue({
+    ...scope,
+    description: 'PR#42 [ref:github:owner/repo:pr:42]',
+    id: 'running-unowned',
+    timeInterval: { start: startedAt },
+  })
+  vi.spyOn(clockify, 'updateTimeEntry').mockResolvedValue({
+    ...scope,
+    description: 'PR#42 [ref:github:owner/repo:pr:42]',
+    id: 'running-unowned',
+    timeInterval: { end: new Date().toISOString(), start: startedAt },
+  })
+  const stopUnowned = await executeMcpCommand(
+    { arguments: { entryId: 'running-unowned' }, requestId: 'stop-unowned', tool: 'stop_timer' },
+    {
+      clockifyConnected: true,
+      clockifyTimerProject: {
+        projectId: 'project',
+        projectName: 'Project',
+        workspaceId: 'workspace',
+        workspaceName: 'Workspace',
+      },
+      githubConnected: true,
+      githubViewerId: 1,
+      linearConnected: false,
+      linearViewerId: null,
+      runningEntry: null,
+    },
+  )
+  expect(stopUnowned).toMatchObject({ ok: true, result: { entryId: 'running-unowned', timerId: null } })
 })
 
 test('an account change while a capture is queued cannot expose the previous Linear viewer', async () => {

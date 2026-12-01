@@ -15,7 +15,7 @@ import type {
 import { parseTemplateTokens } from '../../utils/templates'
 import { getClockifyEntryTableRange } from '../clockify/ranges'
 import { getClockifyEntryLinearTicket, getLinearTicketInternalRef } from '../clockify/ticket-summaries'
-import { getClockifyEntryGithubWorkItem, getGithubWorkItemInternalRef } from '../github/work-item-summaries'
+import { getGithubWorkItemInternalRef, resolveGithubWorkItemIdFromDescription } from '../github/work-item-summaries'
 import { toLinearTicket } from '../linear/tickets'
 import { isLinearTicketTerminal } from '../linear/tickets-sorting'
 import { describeTrackedTimer, type TrackedTimer } from '../tracking/store'
@@ -124,6 +124,7 @@ export type BuildMcpSnapshotInput = {
   clockifyWorkspaceId?: string
   clockifyWorkspaceName?: string | null
   githubConnected?: boolean
+  githubRepositories?: string[]
   githubWorkItems?: SyncedGithubWorkItem[]
   linearConnected?: boolean
   linearTickets?: StoredLinearTicket[]
@@ -154,6 +155,7 @@ export function buildMcpSnapshot({
   clockifyWorkspaceId,
   clockifyWorkspaceName = null,
   githubConnected = false,
+  githubRepositories,
   githubWorkItems = [],
   linearConnected = false,
   linearTickets = [],
@@ -172,7 +174,9 @@ export function buildMcpSnapshot({
     syncedTickets: linearTickets,
     viewerId: linearViewerId,
   })
-  const scopedGithubWorkItems = githubConnected ? githubWorkItems : []
+  const scopedGithubRepositories = githubConnected
+    ? (githubRepositories ?? [...new Set(githubWorkItems.map(item => item.repositoryFullName))])
+    : []
   const scopedQuickTimers = quickTimersEnabled ? quickTimers : []
   const scopedRunningEntry = clockifyConnected ? runningEntry : null
   const scopedSyncedEntries = getScopedClockifyEntries({
@@ -181,13 +185,17 @@ export function buildMcpSnapshot({
     userId: clockifyUserId,
     workspaceId: clockifyWorkspaceId,
   })
-  const runningSource = resolveEntrySource({
-    entry: scopedRunningEntry,
-    githubWorkItems: scopedGithubWorkItems,
-    linearTickets: scopedLinearTickets,
-    quickTimers: scopedQuickTimers,
-    quickTimersActiveEntry,
-  })
+  const userTimers = clockifyConnected ? trackedTimers.filter(timer => timer.userId === clockifyUserId) : []
+  const runningTimer = userTimers.find(timer => timer.mode === 'clockify' && timer.entryId === scopedRunningEntry?.id)
+  const runningSource = runningTimer
+    ? { source: runningTimer.source, sourceId: runningTimer.sourceId }
+    : resolveEntrySource({
+        entry: scopedRunningEntry,
+        githubRepositories: scopedGithubRepositories,
+        linearTickets: scopedLinearTickets,
+        quickTimers: scopedQuickTimers,
+        quickTimersActiveEntry,
+      })
   const projectNames = new Map([
     ...clockifyProjects.flatMap(project => (project.id && project.name ? [[project.id, project.name] as const] : [])),
     ...(clockifyTimerProject ? ([[clockifyTimerProject.projectId, clockifyTimerProject.projectName]] as const) : []),
@@ -215,7 +223,6 @@ export function buildMcpSnapshot({
         }) satisfies McpTrackableWorkRow & { isClosed: boolean },
     ),
   ]
-  const userTimers = clockifyConnected ? trackedTimers.filter(timer => timer.userId === clockifyUserId) : []
   const trackingStatus = {
     timers: userTimers.map(timer => describeTrackedTimer(timer, now.getTime())),
     capturedAt,
@@ -229,7 +236,7 @@ export function buildMcpSnapshot({
       now,
       projectNames,
       source: runningSource,
-      timerId: userTimers.find(timer => timer.mode === 'clockify' && timer.entryId === scopedRunningEntry?.id)?.timerId,
+      timerId: runningTimer?.timerId,
     }),
     today: getClockifyReportTotals(clockifyConnected ? clockifyReports.today : undefined),
     week: getClockifyReportTotals(clockifyConnected ? clockifyReports.week : undefined),
@@ -249,7 +256,7 @@ export function buildMcpSnapshot({
       '1': getRecentEntries({
         days: 1,
         entries: scopedSyncedEntries,
-        githubWorkItems: scopedGithubWorkItems,
+        githubRepositories: scopedGithubRepositories,
         linearTickets: scopedLinearTickets,
         now,
         projectNames,
@@ -259,7 +266,7 @@ export function buildMcpSnapshot({
       '3': getRecentEntries({
         days: 3,
         entries: scopedSyncedEntries,
-        githubWorkItems: scopedGithubWorkItems,
+        githubRepositories: scopedGithubRepositories,
         linearTickets: scopedLinearTickets,
         now,
         projectNames,
@@ -269,7 +276,7 @@ export function buildMcpSnapshot({
       '7': getRecentEntries({
         days: 7,
         entries: scopedSyncedEntries,
-        githubWorkItems: scopedGithubWorkItems,
+        githubRepositories: scopedGithubRepositories,
         linearTickets: scopedLinearTickets,
         now,
         projectNames,
@@ -299,7 +306,7 @@ export function buildGithubWorkRows(
     const summary = summaries[workItem.id] ?? emptyTimeSummary
     return {
       id: workItem.id,
-      identifier: `${workItem.type === 'pullRequest' ? 'PR' : 'Issue'}#${workItem.number}`,
+      identifier: `PR#${workItem.number}`,
       internalRef: getGithubWorkItemInternalRef(workItem),
       isClosed: workItem.state.toLowerCase() === 'closed',
       isRunning: runningId === workItem.id,
@@ -380,13 +387,13 @@ function getScopedClockifyEntries({
 
 function resolveEntrySource({
   entry,
-  githubWorkItems,
+  githubRepositories,
   linearTickets,
   quickTimers,
   quickTimersActiveEntry,
 }: {
   entry: TimeEntryWithRatesDtoV1 | null
-  githubWorkItems: SyncedGithubWorkItem[]
+  githubRepositories: string[]
   linearTickets: LinearTicket[]
   quickTimers: QuickTimerPreset[]
   quickTimersActiveEntry: QuickTimersActiveEntry
@@ -397,10 +404,12 @@ function resolveEntrySource({
     return { source: 'linear', sourceId: linearTicket.id }
   }
 
-  const githubWorkItem = getClockifyEntryGithubWorkItem(entry, githubWorkItems)
+  const githubWorkItemId = resolveGithubWorkItemIdFromDescription(entry?.description, {
+    repositories: githubRepositories,
+  })
 
-  if (githubWorkItem) {
-    return { source: 'github', sourceId: githubWorkItem.id }
+  if (githubWorkItemId) {
+    return { source: 'github', sourceId: githubWorkItemId }
   }
 
   const quickTimer =
@@ -475,7 +484,7 @@ function getRunningEntry({
 function getRecentEntries({
   days,
   entries,
-  githubWorkItems,
+  githubRepositories,
   linearTickets,
   now,
   projectNames,
@@ -484,7 +493,7 @@ function getRecentEntries({
 }: {
   days: 1 | 3 | 7
   entries: SyncedClockifyTimeEntry[]
-  githubWorkItems: SyncedGithubWorkItem[]
+  githubRepositories: string[]
   linearTickets: LinearTicket[]
   now: Date
   projectNames: Map<string, string>
@@ -510,7 +519,7 @@ function getRecentEntries({
       const endedAt = entry.timeInterval?.end ?? startedAt
       const source = resolveEntrySource({
         entry,
-        githubWorkItems,
+        githubRepositories,
         linearTickets,
         quickTimers,
         quickTimersActiveEntry,

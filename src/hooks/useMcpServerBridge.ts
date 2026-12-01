@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { queryKeys } from '../lib/query-client'
 import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
+import { useGithubSync } from '../services/github/sync'
 import { useLinearSync } from '../services/linear/sync'
 import { executeMcpCommand, type ExecuteMcpCommandContext } from '../services/mcp/commands'
 import { publishMcpSnapshot, refreshMcpSnapshot } from '../services/mcp/refresh'
@@ -48,10 +49,10 @@ export function useMcpServerBridge() {
   telegramRef.current = telegram
   const appInitializationState = useAppInit()
   const authState = useAppAuth()
+  const githubSync = useGithubSync()
   const linearSync = useLinearSync()
   const [mcpServerEnabled] = useStorage('mcpServerEnabled')
   const [githubSelectedRepositories] = useStorage('githubSelectedRepositories')
-  const [githubVisibleWorkItemTypes] = useStorage('githubVisibleWorkItemTypes')
   const [quickTimers] = useStorage('quickTimers')
   const [quickTimersActiveEntry] = useStorage('quickTimersActiveEntry')
   const [quickTimersCache] = useStorage('quickTimersCache')
@@ -152,7 +153,7 @@ export function useMcpServerBridge() {
       githubConnected,
       revisions?.github,
       githubSelectedRepositories,
-      githubVisibleWorkItemTypes,
+      githubSync.viewer?.id,
       linearSync.viewerId,
       linearConnected,
       revisions?.linear,
@@ -173,12 +174,21 @@ export function useMcpServerBridge() {
     () => ({
       clockifyConnected,
       githubConnected,
+      githubViewerId: githubSync.viewer?.id ?? null,
       linearConnected,
       clockifyTimerProject,
       linearViewerId: linearSync.viewerId,
       runningEntry,
     }),
-    [clockifyConnected, githubConnected, linearConnected, clockifyTimerProject, linearSync.viewerId, runningEntry],
+    [
+      clockifyConnected,
+      githubConnected,
+      githubSync.viewer?.id,
+      linearConnected,
+      clockifyTimerProject,
+      linearSync.viewerId,
+      runningEntry,
+    ],
   ) satisfies ExecuteMcpCommandContext
   const commandContextRef = useRef(commandContext)
   commandContextRef.current = commandContext

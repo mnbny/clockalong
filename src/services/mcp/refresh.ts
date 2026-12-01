@@ -16,7 +16,7 @@ import { clockifyEntriesInRange } from '../clockify/entry-queries'
 import { getClockifyEntryTableRange } from '../clockify/ranges'
 import { selectClockifyWorkspace } from '../clockify/workspaces'
 import { db } from '../db'
-import { isGithubItemInScope } from '../github/work-item-cache'
+import { githubWorkItemCache } from '../github/work-item-cache'
 import { linearTicketCache } from '../linear/ticket-cache'
 import { storage } from '../storage/config'
 import { syncProviders } from '../sync'
@@ -27,6 +27,10 @@ import { buildMcpSnapshot } from './snapshot'
 type McpCapture = {
   rows: Array<McpTrackableWorkRow & { isClosed: boolean }>
   githubConnected: boolean
+  githubLifecycle: number
+  githubRepositories: string[]
+  githubRevision: number
+  githubViewerId: number | null
   linearConnected: boolean
   linearViewerId: string | null
   linearRevision: number
@@ -92,22 +96,28 @@ async function captureAndPublish(input: BuildMcpSnapshotInput, deadlineAt: numbe
     : null
   const linearViewerId = input.linearConnected ? linearTicketCache.getViewer() : null
   const linearLifecycle = linearTicketCache.getLifecycle()
+  const githubViewerId = input.githubConnected ? (githubWorkItemCache.getViewer()?.id ?? null) : null
+  const githubLifecycle = githubWorkItemCache.getLifecycle()
   const now = new Date(Math.max(Date.now(), lastCaptureTime + 1))
   lastCaptureTime = now.getTime()
   const range = getClockifyEntryTableRange(7, now)
-  const { revision, recent, linearTickets, linearRevision } = await db.transaction(
+  const { revision, recent, linearTickets, linearRevision, githubRevision } = await db.transaction(
     'r',
-    db.clockifyEntries,
-    db.clockifyEntryRefs,
-    db.clockifyCacheMeta,
-    db.linearTickets,
-    db.linearCacheMeta,
+    [
+      db.clockifyEntries,
+      db.clockifyEntryRefs,
+      db.clockifyCacheMeta,
+      db.linearTickets,
+      db.linearCacheMeta,
+      db.githubCacheMeta,
+    ],
     async () => {
       const revision = (await db.clockifyCacheMeta.get('revision'))?.revision ?? 0
       const recent = scope
         ? await clockifyEntriesInRange(db, scope, range.start.toISOString(), range.end.toISOString())
         : []
       const linearRevision = (await db.linearCacheMeta.get('state'))?.revision ?? 0
+      const githubRevision = (await db.githubCacheMeta.get('revision'))?.revision ?? 0
       const refs = [
         ...new Set(
           [runningEntry, ...recent.map(row => row.entry)].flatMap(entry =>
@@ -122,25 +132,13 @@ async function captureAndPublish(input: BuildMcpSnapshotInput, deadlineAt: numbe
               .anyOf(refs.map(ref => [linearViewerId, ref]))
               .toArray()
           : []
-      return { revision, recent, linearTickets, linearRevision }
+      return { revision, recent, linearTickets, linearRevision, githubRevision }
     },
   )
-  const refs = [runningEntry, ...recent.map(row => row.entry)].flatMap(entry =>
-    getInternalRefKeys(entry?.description, 'github'),
-  )
-  const [githubItems, repositories, visibleWorkItemTypes] = input.githubConnected
-    ? await Promise.all([
-        refs.length
-          ? db.githubWorkItems
-              .where('refKey')
-              .anyOf([...new Set(refs)])
-              .toArray()
-          : [],
-        storage.get('githubSelectedRepositories'),
-        storage.get('githubVisibleWorkItemTypes'),
-      ])
-    : ([[], [], { issues: false, pullRequests: false }] as const)
-  const githubScope = { repositories: repositories.map(repository => repository.fullName), visibleWorkItemTypes }
+  const repositories = input.githubConnected
+    ? await storage.get('githubSelectedRepositories', { throwOnError: true })
+    : []
+  const githubRepositories = repositories.map(repository => repository.fullName).sort()
   const trackedTimers = input.clockifyConnected && user?.id ? await readTrackedTimers(user.id) : []
   const snapshot = buildMcpSnapshot({
     ...input,
@@ -163,7 +161,7 @@ async function captureAndPublish(input: BuildMcpSnapshotInput, deadlineAt: numbe
     clockifyUserId: user?.id,
     clockifyWorkspaceId: workspace?.id,
     clockifyWorkspaceName: workspace?.name ?? null,
-    githubWorkItems: githubItems.filter(item => isGithubItemInScope(item, githubScope)),
+    githubRepositories,
     linearTickets,
     linearViewerId,
     runningEntry,
@@ -176,9 +174,20 @@ async function captureAndPublish(input: BuildMcpSnapshotInput, deadlineAt: numbe
   ) {
     throw new Error('Linear account changed; retry the request')
   }
+  if (
+    input.githubConnected &&
+    (githubWorkItemCache.getLifecycle() !== githubLifecycle ||
+      (githubWorkItemCache.getViewer()?.id ?? null) !== githubViewerId)
+  ) {
+    throw new Error('GitHub account changed; retry the request')
+  }
   captures.set(snapshot.capturedAt, {
     rows: snapshot.trackableWork,
     githubConnected: snapshot.trackingStatus.githubConnected,
+    githubLifecycle,
+    githubRepositories,
+    githubRevision,
+    githubViewerId,
     linearConnected: snapshot.trackingStatus.linearConnected,
     linearViewerId,
     linearRevision,

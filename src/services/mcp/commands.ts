@@ -32,7 +32,7 @@ import {
 import { selectClockifyWorkspace } from '../clockify/workspaces'
 import { db } from '../db'
 import { formatGithubWorkItemDescription, getGithubTimeEntryBody } from '../github/timers'
-import { isGithubItemInScope } from '../github/work-item-cache'
+import { githubWorkItemCache, isGithubItemInScope, normalizeGithubScopeSignature } from '../github/work-item-cache'
 import { linearTicketCache } from '../linear/ticket-cache'
 import { toLinearTicket } from '../linear/tickets'
 import { getTicketTimeEntryBody } from '../linear/timers'
@@ -72,6 +72,7 @@ export type McpCommandExecution =
 export type ExecuteMcpCommandContext = {
   clockifyConnected: boolean
   githubConnected: boolean
+  githubViewerId?: number | null
   linearConnected: boolean
   clockifyTimerProject: ClockifyProject | null
   linearViewerId: string | null
@@ -185,29 +186,28 @@ async function executeCreateTimeEntry(
     }
     case 'github': {
       if (!context.githubConnected) return commandError('unknown_target', unknownTargetMessage)
-      const workItem = await getGithubWorkItem(arguments_.id)
+      const githubLifecycle = githubWorkItemCache.getLifecycle()
+      const githubViewerId = context.githubViewerId ?? null
+      const workItem = await getGithubWorkItem(arguments_.id, githubViewerId)
 
       if (!workItem) {
         return commandError('unknown_target', unknownTargetMessage)
       }
 
-      const [issueTemplate, issueTemplateFallback, pullRequestTemplate, pullRequestTemplateFallback] =
-        await Promise.all([
-          storage.get('githubIssueDescriptionTemplate'),
-          storage.get('githubIssueDescriptionTemplateFallback'),
-          storage.get('githubPullRequestDescriptionTemplate'),
-          storage.get('githubPullRequestDescriptionTemplateFallback'),
-        ])
+      const [pullRequestTemplate, pullRequestTemplateFallback] = await Promise.all([
+        storage.get('githubPullRequestDescriptionTemplate'),
+        storage.get('githubPullRequestDescriptionTemplateFallback'),
+      ])
       const description = formatGithubWorkItemDescription({
-        issueTemplate,
-        issueTemplateFallback,
         item: workItem,
         pullRequestTemplate,
         pullRequestTemplateFallback,
       })
       if (
+        githubLifecycle !== githubWorkItemCache.getLifecycle() ||
         (isTauri() && !(await getClockalongAuthState()).githubAuthenticated) ||
-        !(await getGithubWorkItem(arguments_.id))
+        !(await getGithubWorkItem(arguments_.id, githubViewerId)) ||
+        githubLifecycle !== githubWorkItemCache.getLifecycle()
       ) {
         return commandError('unknown_target', unknownTargetMessage)
       }
@@ -364,20 +364,27 @@ async function getLinearTicket(id: string, viewerId: string | null) {
   return syncedTicket ? toLinearTicket(syncedTicket.ticket) : null
 }
 
-async function getGithubWorkItem(id: string) {
-  const [item, repositories, visibleWorkItemTypes] = await Promise.all([
+async function getGithubWorkItem(id: string, viewerId: number | null) {
+  const currentViewer = githubWorkItemCache.getViewer()
+  if (!viewerId || !currentViewer || currentViewer.id !== viewerId) {
+    return null
+  }
+  const [item, repositories] = await Promise.all([
     db.githubWorkItems.get(id),
-    storage.get('githubSelectedRepositories'),
-    storage.get('githubVisibleWorkItemTypes'),
+    storage.get('githubSelectedRepositories', { throwOnError: true }),
   ])
+  const repositoryFullNames = repositories.map(repository => repository.fullName)
+  if (!githubWorkItemCache.matchesCommitted(normalizeGithubScopeSignature(repositoryFullNames), viewerId)) {
+    return null
+  }
   if (
     !item ||
-    !isGithubItemInScope(item, {
-      repositories: repositories.map(repository => repository.fullName),
-      visibleWorkItemTypes,
-    })
-  )
+    item.type !== 'pullRequest' ||
+    item.state.toLowerCase() !== 'open' ||
+    !isGithubItemInScope(item, { repositories: repositoryFullNames })
+  ) {
     return null
+  }
   return item
 }
 

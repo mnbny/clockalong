@@ -18,6 +18,7 @@ import { storage } from '../../../src/services/storage/config'
 const context = {
   clockifyConnected: true,
   githubConnected: true,
+  githubViewerId: 1,
   linearConnected: false,
   clockifyTimerProject: {
     projectId: 'project',
@@ -196,78 +197,126 @@ test('invalid duration, missing project, disconnected Clockify, and unknown work
   expect(create).toHaveBeenCalledTimes(0)
 })
 
-test('GitHub commands resolve cached IDs and reject missing IDs without creating time', async () => {
+test('GitHub commands require reconciled open in-scope PRs and reject closed, legacy, or stale cached rows', async () => {
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user' })
-  const item = {
-    id: 'owner/repo:issue:7',
-    type: 'issue' as const,
+  const viewer = { avatarUrl: null, id: 1, login: 'viewer' }
+  const openPr = {
+    id: 'owner/repo:pullRequest:7',
+    type: 'pullRequest' as const,
     number: 7,
-    title: 'Fix issue',
-    url: 'https://github.com/owner/repo/issues/7',
+    title: 'Fix PR',
+    url: 'https://github.com/owner/repo/pull/7',
     repositoryFullName: 'owner/repo',
     repositoryOwner: 'owner',
     repositoryUrl: 'https://github.com/owner/repo',
     author: null,
     authorAvatarUrl: null,
+    baseBranch: 'main',
+    headBranch: 'fix-pr',
     state: 'open',
     updatedAt: '2026-01-01',
     syncedAt: '2026-01-01',
     item: { labels: [] },
   }
-  await githubWorkItemCache.replace([item], githubWorkItemCache.beginSync(), {
-    repositories: ['owner/repo'],
-    visibleWorkItemTypes: { issues: true, pullRequests: true },
-  })
+  const closedPr = {
+    ...openPr,
+    id: 'owner/repo:pullRequest:8',
+    number: 8,
+    state: 'closed',
+    title: 'Closed PR',
+  }
+  const repo = {
+    fullName: 'owner/repo',
+    id: 1,
+    name: 'repo',
+    owner: 'owner',
+    private: false,
+    url: 'https://github.com/owner/repo',
+  }
   vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'githubSelectedRepositories'
-      ? [
-          {
-            fullName: 'owner/repo',
-            id: 1,
-            name: 'repo',
-            owner: 'owner',
-            private: false,
-            url: 'https://github.com/owner/repo',
-          },
-        ]
-      : storage.config[key].default,
+    key === 'githubSelectedRepositories' ? [repo] : storage.config[key].default,
   )
   vi.spyOn(queryClient, 'invalidateQueries').mockImplementation(async () => {})
   const create = vi.spyOn(clockify, 'createTimeEntry').mockImplementation(async body => ({
     id: 'new-entry',
     billable: body.billable,
     description: body.description,
-    timeInterval: { start: body.start },
+    timeInterval: { start: body.start, end: body.end },
   }))
   try {
+    // Stale pre-reconciliation cached row (present in Dexie before reconciliation commits scope/viewer) is refused.
+    await db.githubWorkItems.put(openPr)
+    const preReconcile = await executeMcpCommand(
+      { tool: 'start_timer', requestId: 'stale', arguments: { source: 'github', id: openPr.id } },
+      context,
+    )
+    expect(preReconcile).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
+    expect(create).not.toHaveBeenCalled()
+
+    // Reconcile open PR, closed PR, and seed a legacy issue row.
+    await githubWorkItemCache.replace(
+      [openPr, closedPr],
+      githubWorkItemCache.beginSync(['owner/repo']),
+      { repositories: ['owner/repo'] },
+      viewer,
+    )
+    await db.githubWorkItems.put({
+      ...openPr,
+      id: 'owner/repo:issue:9',
+      type: 'issue' as unknown as 'pullRequest',
+    })
+
     const missing = await executeMcpCommand(
       { tool: 'start_timer', requestId: 'missing', arguments: { source: 'github', id: 'missing' } },
       context,
     )
     expect(missing).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
-    expect(create).not.toHaveBeenCalled()
+
+    const closedStart = await executeMcpCommand(
+      { tool: 'start_timer', requestId: 'closed-start', arguments: { source: 'github', id: closedPr.id } },
+      context,
+    )
+    expect(closedStart).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
+
+    const closedAdd = await executeMcpCommand(
+      {
+        tool: 'add_time_entry',
+        requestId: 'closed-add',
+        arguments: { source: 'github', id: closedPr.id, durationMinutes: 15 },
+      },
+      context,
+    )
+    expect(closedAdd).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
+
+    const legacyIssue = await executeMcpCommand(
+      { tool: 'start_timer', requestId: 'legacy-issue', arguments: { source: 'github', id: 'owner/repo:issue:9' } },
+      context,
+    )
+    expect(legacyIssue).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
+
     const disconnected = await executeMcpCommand(
-      { tool: 'start_timer', requestId: 'disconnected', arguments: { source: 'github', id: item.id } },
+      { tool: 'start_timer', requestId: 'disconnected', arguments: { source: 'github', id: openPr.id } },
       { ...context, githubConnected: false },
     )
     expect(disconnected).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
+
     vi.mocked(storage.get)
       .mockImplementationOnce(async () => true)
       .mockImplementationOnce(async () => [])
-      .mockImplementationOnce(async () => ({ issues: true, pullRequests: true }))
     const excluded = await executeMcpCommand(
-      { tool: 'start_timer', requestId: 'excluded', arguments: { source: 'github', id: item.id } },
+      { tool: 'start_timer', requestId: 'excluded', arguments: { source: 'github', id: openPr.id } },
       context,
     )
     expect(excluded).toMatchObject({ ok: false, error: { code: 'unknown_target' } })
     expect(create).not.toHaveBeenCalled()
+
     const found = await executeMcpCommand(
-      { tool: 'start_timer', requestId: 'found', arguments: { source: 'github', id: item.id } },
+      { tool: 'start_timer', requestId: 'found', arguments: { source: 'github', id: openPr.id } },
       context,
     )
     expect(found).toMatchObject({
       ok: true,
-      result: { description: expect.stringContaining('ref:github:owner/repo:issue:7') },
+      result: { description: expect.stringContaining('ref:github:owner/repo:pr:7') },
     })
     expect(create).toHaveBeenCalledOnce()
   } finally {

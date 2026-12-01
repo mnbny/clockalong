@@ -5,7 +5,7 @@ use tauri::{AppHandle, Runtime};
 
 const CURRENT_PROTOCOL_VERSION: &str = "2025-06-18";
 const PREVIOUS_PROTOCOL_VERSION: &str = "2025-03-26";
-const SERVER_INSTRUCTIONS: &str = "Clockalong tracks time in Clockify against Linear tickets, GitHub issues and pull requests, and local Quick Timer presets. Call `list_trackable_work` to sync all connected providers and see what can be tracked; pass refresh: false for cached results. Use `refresh` to sync without listing work, including before reading tracking status or recent entries. Use `start_timer` to begin billing against a listed item. It returns a timerId for `stop_timer`. If you no longer have it, call `get_tracking_status` and pass a timer's stopArguments to `stop_timer`, or call `stop_timer` with no arguments to stop the only running timer. Starts automatically use an internal concurrent timer when Clockify is occupied; existing timers are untouched. Optional callerId identifies your worktree or session but does not deduplicate starts. Multiple timers for the same task are allowed. Use `get_tracking_status` to find your timers. Internal timers become completed entries when stopped and never change mode. After an uncertain result, inspect status and Clockify; never compensate by automatically adding time or repeating a start. Use `add_time_entry` to add completed time in minutes for a listed item without changing the running timer. Overlaps are allowed. Use `fix_overlaps` with no arguments to repair completed-entry overlaps in the current calendar month using cached entries. Use `collapse_entries` with no arguments to combine short cached entries using the saved collapse settings. Both actions use the dashboard operations and resync afterward. Collapse allows overlaps; repair them separately if requested. Use `list_telegram_destinations` and `send_telegram_message` for the selected Telegram group only. No other Telegram groups are exposed. A send with unconfirmed delivery must not be automatically retried.";
+const SERVER_INSTRUCTIONS: &str = "Clockalong tracks time in Clockify against Linear tickets, GitHub pull requests, and local Quick Timer presets. Call `list_trackable_work` to sync all connected providers and see what can be tracked; pass refresh: false for cached results. Use `refresh` to sync without listing work, including before reading tracking status or recent entries. Use `start_timer` to begin billing against a listed item. It returns a timerId for `stop_timer`. If you no longer have it, call `get_tracking_status` and pass a timer's stopArguments to `stop_timer`, or call `stop_timer` with no arguments to stop the only running timer. Starts automatically use an internal concurrent timer when Clockify is occupied; existing timers are untouched. Optional callerId identifies your worktree or session but does not deduplicate starts. Multiple timers for the same task are allowed. Use `get_tracking_status` to find your timers. Internal timers become completed entries when stopped and never change mode. After an uncertain result, inspect status and Clockify; never compensate by automatically adding time or repeating a start. Use `add_time_entry` to add completed time in minutes for a listed item without changing the running timer. Overlaps are allowed. Use `fix_overlaps` with no arguments to repair completed-entry overlaps in the current calendar month using cached entries. Use `collapse_entries` with no arguments to combine short cached entries using the saved collapse settings. Both actions use the dashboard operations and resync afterward. Collapse allows overlaps; repair them separately if requested. Use `list_telegram_destinations` and `send_telegram_message` for the selected Telegram group only. No other Telegram groups are exposed. A send with unconfirmed delivery must not be automatically retried.";
 const STARTUP_ERROR: &str = "Clockalong is still starting up. Try again in a moment.";
 const TIMEOUT_ERROR: &str = "Clockalong did not respond in time.";
 const CLOCKIFY_ERROR: &str =
@@ -144,7 +144,6 @@ async fn call_tool<R: Runtime>(
                                     "capturedAt": snapshot.captured_at,
                                     "source": arguments.source,
                                     "query": arguments.query,
-                                    "includeClosed": arguments.include_closed,
                                     "limit": arguments.limit,
                                 }),
                             )
@@ -348,7 +347,7 @@ fn list_trackable_work(
                 .as_deref()
                 .is_none_or(|source| row.get("source").and_then(Value::as_str) == Some(source))
         })
-        .filter(|row| arguments.include_closed || !is_closed_work_item(row))
+        .filter(|row| !is_closed_work_item(row))
         .filter(|row| {
             query.as_deref().is_none_or(|query| {
                 ["title", "identifier", "repository"].iter().any(|field| {
@@ -517,7 +516,6 @@ fn is_closed_work_item(row: &Value) -> bool {
 struct ListTrackableWorkArguments {
     source: Option<String>,
     query: Option<String>,
-    include_closed: bool,
     limit: usize,
     refresh: bool,
 }
@@ -525,10 +523,7 @@ struct ListTrackableWorkArguments {
 fn validate_list_trackable_work(
     arguments: &Value,
 ) -> Result<ListTrackableWorkArguments, ProtocolError> {
-    let arguments = validate_object_keys(
-        arguments,
-        &["source", "query", "includeClosed", "limit", "refresh"],
-    )?;
+    let arguments = validate_object_keys(arguments, &["source", "query", "limit", "refresh"])?;
     let source = optional_string(arguments, "source")?;
     if source
         .as_deref()
@@ -537,7 +532,6 @@ fn validate_list_trackable_work(
         return Err(invalid_params());
     }
     let query = optional_string(arguments, "query")?;
-    let include_closed = optional_bool(arguments, "includeClosed")?.unwrap_or(false);
     let limit = optional_integer(arguments, "limit")?.unwrap_or(50);
     let refresh = optional_bool(arguments, "refresh")?.unwrap_or(true);
     if !(1..=200).contains(&limit) {
@@ -547,7 +541,6 @@ fn validate_list_trackable_work(
     Ok(ListTrackableWorkArguments {
         source,
         query,
-        include_closed,
         limit: limit as usize,
         refresh,
     })
@@ -975,13 +968,12 @@ fn tool_catalog() -> Vec<Value> {
         }),
         json!({
             "name": "list_trackable_work",
-            "description": "Syncs all connected providers, then lists work items for starting timers or adding completed time, with their tracked totals. Set refresh to false for cached results. Repository settings, sync limits, and result filters still apply.",
+            "description": "Syncs all connected providers, then lists open Linear issues, open GitHub pull requests, and Quick Timer presets for starting timers or adding completed time, with their tracked totals. Set refresh to false for cached results. Repository settings and result filters still apply.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "source": { "type": "string", "enum": ["linear", "github", "quick_timer"] },
                     "query": { "type": "string" },
-                    "includeClosed": { "type": "boolean", "default": false },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
                     "refresh": { "type": "boolean", "default": true },
                 },
@@ -1404,5 +1396,44 @@ mod tests {
             parse_rfc3339_seconds("2026-10-12T14:00:00.125-07:00"),
             parse_rfc3339_seconds("2026-10-12T21:00:00Z")
         );
+    }
+
+    #[test]
+    fn list_trackable_work_removes_include_closed_and_describes_open_work() {
+        assert!(validate_list_trackable_work(&json!({ "includeClosed": true })).is_err());
+        assert!(validate_list_trackable_work(&json!({ "includeClosed": false })).is_err());
+        let catalog = tool_catalog();
+        let list = catalog
+            .iter()
+            .find(|tool| tool["name"] == "list_trackable_work")
+            .unwrap();
+        assert!(list["inputSchema"]["properties"]
+            .get("includeClosed")
+            .is_none());
+        let description = list["description"].as_str().unwrap();
+        assert!(description.contains("open Linear issues"));
+        assert!(description.contains("open GitHub pull requests"));
+        assert!(description.contains("Quick Timer presets"));
+        assert!(!description.contains("sync limits"));
+
+        let snapshot = CachedMcpSnapshot {
+            captured_at: "now".into(),
+            value: json!({
+                "trackableWork": [
+                    { "id": "open-pr", "source": "github", "status": "open", "isClosed": false, "title": "Open PR" },
+                    { "id": "closed-pr", "source": "github", "status": "closed", "isClosed": true, "title": "Closed PR" },
+                    { "id": "quick", "source": "quick_timer", "isClosed": false, "title": "Quick" }
+                ]
+            }),
+        };
+        let args = validate_list_trackable_work(&json!({ "refresh": false })).unwrap();
+        let listed = list_trackable_work(&snapshot, args).unwrap();
+        let ids = listed["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["open-pr", "quick"]);
     }
 }
