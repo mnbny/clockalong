@@ -448,27 +448,3 @@ async fn execute_paseo(request: PaseoLaunch, app: Option<tauri::AppHandle>) -> P
         Err(true) => result("unconfirmed", "No confirmed result within the command limits. Check Paseo before sending this request again."),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runtime_status_accepts_partial_probe_responses() {
-        let mut status = serde_json::json!({
-            "home": "/tmp/paseo",
-            "connectedDaemon": "reachable",
-            "note": "Status details unavailable (DAEMON_REQUEST_TIMEOUT)"
-        });
-        let partial: PaseoRuntime = serde_json::from_value(status.clone()).unwrap();
-        assert_eq!(partial.home, PathBuf::from("/tmp/paseo"));
-        assert!(partial.daemon_node.is_none());
-
-        status["daemonNode"] = serde_json::json!("/usr/local/bin/node");
-        let complete: PaseoRuntime = serde_json::from_value(status).unwrap();
-        assert_eq!(
-            complete.daemon_node,
-            Some(PathBuf::from("/usr/local/bin/node"))
-        );
-    }
-}

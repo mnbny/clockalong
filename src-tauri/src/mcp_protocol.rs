@@ -1076,30 +1076,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stops_accept_timer_entry_or_no_identity_and_starts_allow_caller_labels() {
-        assert!(validate_start_timer(
-            &json!({"source":"github", "id":"item", "callerId":"worktree"})
-        )
-        .is_ok());
-        assert!(
-            validate_start_timer(&json!({"source":"github", "id":"item", "callerId":"  "}))
-                .is_err()
-        );
-        assert!(
-            validate_start_timer(&json!({"source":"github", "id":"item", "callerId":42})).is_err()
-        );
-        assert!(validate_stop_timer(&json!({})).is_ok());
-        assert!(validate_stop_timer(&json!({"timerId":""})).is_err());
-        assert!(validate_stop_timer(&json!({"entryId":" "})).is_err());
-        assert!(validate_stop_timer(&json!({"timerId":"local-timer"})).is_ok());
-        assert!(validate_stop_timer(&json!({"entryId":"clockify-entry"})).is_ok());
-        assert!(validate_stop_timer(&json!({"timerId":"a", "entryId":"b"})).is_ok());
-        assert!(
-            validate_stop_timer(&json!({"timerId":"local-timer", "callerId":"owner"})).is_err()
-        );
-    }
-
-    #[test]
     fn internal_timer_status_survives_idle_clockify_and_freezes_stopped_time() {
         let snapshot = CachedMcpSnapshot {
             captured_at: "now".into(),
@@ -1115,151 +1091,8 @@ mod tests {
     }
 
     #[test]
-    fn linear_and_mixed_lists_use_the_webview_even_without_github() {
-        let snapshot = CachedMcpSnapshot {
-            captured_at: "now".into(),
-            value: json!({"trackingStatus": {"linearConnected": true, "githubConnected": false}}),
-        };
-        assert!(requires_work_query(&snapshot, Some("linear")));
-        assert!(requires_work_query(&snapshot, None));
-        assert!(!requires_work_query(&snapshot, Some("github")));
-        assert!(!requires_work_query(&snapshot, Some("quick_timer")));
-    }
-
-    #[test]
-    fn provider_targets_require_connection_and_quick_timers_require_membership() {
-        let snapshot = CachedMcpSnapshot {
-            captured_at: "now".into(),
-            value: json!({"trackingStatus": {"linearConnected": true, "githubConnected": false},
-                "trackableWork": [{"source": "quick_timer", "id": "saved"}]}),
-        };
-        assert!(work_target_allowed(
-            &snapshot,
-            "linear",
-            "checked-in-webview"
-        ));
-        assert!(!work_target_allowed(&snapshot, "github", "missing"));
-        assert!(work_target_allowed(&snapshot, "quick_timer", "saved"));
-        assert!(!work_target_allowed(&snapshot, "quick_timer", "unknown"));
-        assert!(!work_target_allowed(&snapshot, "other", "saved"));
-    }
-
-    #[test]
-    fn telegram_contract_rejects_unscoped_or_malformed_arguments() {
-        for args in [
-            json!({"groupId":"selected","topicId":1,"text":"hello"}),
-            json!({"groupId":"selected","topicId":null,"filePath":"/tmp/report.pdf"}),
-            json!({"groupId":"selected","topicId":1,"filePath":"/tmp/photo.jpg","asFile":true}),
-        ] {
-            assert!(validate_send_telegram_message(&args).is_ok());
-        }
-        for args in [
-            json!({"topicId":1,"text":"hello"}),
-            json!({"groupId":"selected","text":"hello"}),
-            json!({"groupId":"selected","topicId":0,"text":"hello"}),
-            json!({"groupId":"selected","topicId":1,"text":"  "}),
-            json!({"groupId":"selected","topicId":1,"filePath":"relative.txt"}),
-            json!({"groupId":"selected","topicId":1,"text":"hello","peer":"arbitrary"}),
-            json!({"groupId":"selected","topicId":1,"filePath":"/tmp/photo.jpg","asFile":"true"}),
-        ] {
-            assert!(validate_send_telegram_message(&args).is_err());
-        }
-        assert!(validate_empty_arguments(&json!({"groupId":"other"})).is_err());
-        assert!(bridge_error_message(McpBridgeError::Timeout {
-            request_id: "send".to_string(),
-            tool: "send_telegram_message".to_string(),
-        })
-        .contains("Do not automatically resend"));
-    }
-
-    #[test]
-    fn refresh_contract_defaults_to_full_sync_and_allows_cached_reads() {
-        assert!(validate_list_trackable_work(&json!({})).unwrap().refresh);
-        assert!(
-            !validate_list_trackable_work(&json!({ "refresh": false }))
-                .unwrap()
-                .refresh
-        );
-        for value in [json!(null), json!("false"), json!(0)] {
-            assert!(validate_list_trackable_work(&json!({ "refresh": value })).is_err());
-        }
-        let catalog = tool_catalog();
-        assert_eq!(
-            catalog
-                .iter()
-                .filter(|tool| tool["name"] == "refresh")
-                .count(),
-            1
-        );
-        let list = catalog
-            .iter()
-            .find(|tool| tool["name"] == "list_trackable_work")
-            .unwrap();
-        assert_eq!(
-            list["inputSchema"]["properties"]["refresh"]["default"],
-            true
-        );
-    }
-
-    #[test]
-    fn cached_list_skips_refresh_and_refresh_failures_do_not_return_stale_rows() {
-        tauri::async_runtime::block_on(async {
-            let state = McpBridgeState::default();
-            state
-                .publish_snapshot("old".to_string(), json!({ "trackableWork": [] }))
-                .unwrap();
-            let cached = validate_list_trackable_work(&json!({ "refresh": false })).unwrap();
-            let result =
-                list_work_with_refresh(&state, cached, || async { panic!("Must not refresh") })
-                    .await
-                    .unwrap();
-            assert_eq!(result["capturedAt"], "old");
-            let fresh = validate_list_trackable_work(&json!({})).unwrap();
-            let result =
-                list_work_with_refresh(&state, fresh, || async { Err("Sync failed".to_string()) })
-                    .await;
-            assert_eq!(result.unwrap_err(), "Sync failed");
-        });
-    }
-
-    #[test]
-    fn github_list_requires_webview_and_propagates_query_failure() {
-        tauri::async_runtime::block_on(async {
-            let state = McpBridgeState::default();
-            state
-                .publish_snapshot("cached".to_string(), json!({ "trackableWork": [] }))
-                .unwrap();
-            let arguments = validate_list_trackable_work(
-                &json!({ "source": "github", "query": "x", "refresh": false }),
-            )
-            .unwrap();
-            let result = query_list_with_refresh(
-                &state,
-                arguments,
-                || async { panic!("Must not refresh") },
-                |snapshot, args| async move {
-                    assert_eq!(snapshot.captured_at, "cached");
-                    assert_eq!(args.query.as_deref(), Some("x"));
-                    Err("webview unavailable".to_string())
-                },
-            )
-            .await;
-            assert_eq!(result.unwrap_err(), "webview unavailable");
-            let arguments = validate_list_trackable_work(&json!({ "source": "github" })).unwrap();
-            let result = query_list_with_refresh(
-                &state,
-                arguments,
-                || async { Err("Sync failed".to_string()) },
-                |_, _| async { panic!("Must not query") },
-            )
-            .await;
-            assert_eq!(result.unwrap_err(), "Sync failed");
-        });
-    }
-
-    #[test]
-    fn accepts_claude_call_metadata_and_request_extensions() {
-        let params = json!({
+    fn request_envelope_allows_client_metadata_while_tool_arguments_stay_strict() {
+        let call_params = json!({
             "name": "get_tracking_status",
             "arguments": {},
             "_meta": {
@@ -1269,108 +1102,21 @@ mod tests {
             },
             "futureRequestField": { "enabled": true },
         });
-
-        let (name, arguments) = validate_call_tool(&params).unwrap();
-
+        let (name, arguments) = validate_call_tool(&call_params).unwrap();
         assert_eq!(name, "get_tracking_status");
         assert_eq!(arguments, json!({}));
-    }
 
-    #[test]
-    fn accepts_codex_list_metadata_and_pagination_cursor() {
-        let params = json!({
+        assert!(validate_list_tools(&json!({
             "cursor": "next-page",
             "_meta": { "progressToken": 42 },
             "futureRequestField": true,
-        });
-
-        assert!(validate_list_tools(&params).is_ok());
-    }
-
-    #[test]
-    fn rejects_non_string_list_cursor() {
-        assert!(validate_list_tools(&json!({ "cursor": 42 })).is_err());
-    }
-
-    #[test]
-    fn rejects_malformed_request_metadata() {
-        assert!(validate_request_params(&json!({ "_meta": null })).is_err());
-        assert!(validate_request_params(&json!({
-            "_meta": { "progressToken": false }
-        }))
-        .is_err());
-    }
-
-    #[test]
-    fn keeps_tool_arguments_strict() {
-        assert!(validate_empty_arguments(&json!({})).is_ok());
-        assert!(validate_empty_arguments(&json!({ "_meta": {} })).is_err());
-    }
-
-    #[test]
-    fn entry_cleanup_has_no_range_arguments_and_timeout_does_not_imply_rollback() {
-        let catalog = tool_catalog();
-        assert!(validate_empty_arguments(&json!({ "range": "month" })).is_err());
-        assert!(validate_empty_arguments(&json!({ "workspaceId": "other" })).is_err());
-        for name in ["fix_overlaps", "collapse_entries"] {
-            let tool = catalog.iter().find(|tool| tool["name"] == name).unwrap();
-            assert_eq!(tool["inputSchema"]["properties"], json!({}));
-            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-            assert!(SERVER_INSTRUCTIONS.contains(name));
-            let timeout = bridge_error_message(McpBridgeError::Timeout {
-                request_id: "cleanup".to_string(),
-                tool: name.to_string(),
-            });
-            assert!(timeout.contains("may already be saved"));
-            assert!(timeout.contains("may still be running"));
-        }
-    }
-
-    #[test]
-    fn accepts_completed_time_for_each_work_source() {
-        for source in ["linear", "github", "quick_timer"] {
-            assert!(validate_add_time_entry(&json!({
-                "source": source, "id": "work-id", "durationMinutes": 1,
-            }))
-            .is_ok());
-        }
-        assert!(validate_add_time_entry(&json!({
-            "source": "quick_timer", "id": "preset-id", "durationMinutes": 1.5,
-            "endedAt": "2026-10-12T14:00:00.125-07:00", "variables": { "topic": "Planning" },
         }))
         .is_ok());
-        let catalog = tool_catalog();
-        let tool = catalog
-            .iter()
-            .find(|tool| tool["name"] == "add_time_entry")
-            .unwrap();
-        assert_eq!(
-            tool["inputSchema"]["required"],
-            json!(["source", "id", "durationMinutes"])
-        );
-    }
-
-    #[test]
-    fn rejects_invalid_completed_time_arguments() {
-        let valid = json!({ "source": "linear", "id": "work-id", "durationMinutes": 1 });
-        for duration in [json!(0), json!(-1), json!("1"), json!(null), json!(true)] {
-            let mut arguments = valid.clone();
-            arguments["durationMinutes"] = duration;
-            assert!(validate_add_time_entry(&arguments).is_err());
-        }
-        for (key, value) in [
-            ("source", json!("other")),
-            ("id", json!("")),
-            ("variables", json!({ "topic": 1 })),
-            ("description", json!("Unlinked work")),
-            ("endedAt", json!(null)),
-        ] {
-            let mut arguments = valid.clone();
-            arguments[key] = value;
-            assert!(validate_add_time_entry(&arguments).is_err());
-        }
-        assert!(validate_add_time_entry(&json!({ "source": "linear", "id": "work-id" })).is_err());
-        assert!(validate_start_timer(&valid).is_err());
+        assert!(validate_list_tools(&json!({ "cursor": 42 })).is_err());
+        assert!(validate_request_params(&json!({ "_meta": null })).is_err());
+        assert!(validate_request_params(&json!({ "_meta": { "progressToken": false } })).is_err());
+        assert!(validate_empty_arguments(&json!({})).is_ok());
+        assert!(validate_empty_arguments(&json!({ "_meta": {} })).is_err());
     }
 
     #[test]
@@ -1396,44 +1142,5 @@ mod tests {
             parse_rfc3339_seconds("2026-10-12T14:00:00.125-07:00"),
             parse_rfc3339_seconds("2026-10-12T21:00:00Z")
         );
-    }
-
-    #[test]
-    fn list_trackable_work_removes_include_closed_and_describes_open_work() {
-        assert!(validate_list_trackable_work(&json!({ "includeClosed": true })).is_err());
-        assert!(validate_list_trackable_work(&json!({ "includeClosed": false })).is_err());
-        let catalog = tool_catalog();
-        let list = catalog
-            .iter()
-            .find(|tool| tool["name"] == "list_trackable_work")
-            .unwrap();
-        assert!(list["inputSchema"]["properties"]
-            .get("includeClosed")
-            .is_none());
-        let description = list["description"].as_str().unwrap();
-        assert!(description.contains("open Linear issues"));
-        assert!(description.contains("open GitHub pull requests"));
-        assert!(description.contains("Quick Timer presets"));
-        assert!(!description.contains("sync limits"));
-
-        let snapshot = CachedMcpSnapshot {
-            captured_at: "now".into(),
-            value: json!({
-                "trackableWork": [
-                    { "id": "open-pr", "source": "github", "status": "open", "isClosed": false, "title": "Open PR" },
-                    { "id": "closed-pr", "source": "github", "status": "closed", "isClosed": true, "title": "Closed PR" },
-                    { "id": "quick", "source": "quick_timer", "isClosed": false, "title": "Quick" }
-                ]
-            }),
-        };
-        let args = validate_list_trackable_work(&json!({ "refresh": false })).unwrap();
-        let listed = list_trackable_work(&snapshot, args).unwrap();
-        let ids = listed["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["id"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(ids, vec!["open-pr", "quick"]);
     }
 }

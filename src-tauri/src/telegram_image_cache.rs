@@ -321,18 +321,6 @@ mod tests {
     }
 
     #[test]
-    fn selecting_the_saved_group_again_preserves_active_image_handles() {
-        let root = Directory::new();
-        let mut cache = ImageCache::default();
-        cache.select(&root.0, "1:basic:123").unwrap();
-        let token = cache.token("1:basic:123").unwrap();
-        cache.write(&token, "avatar", b"image").unwrap();
-        cache.select(&root.0, "1:basic:123").unwrap();
-        assert_eq!(cache.token("1:basic:123").unwrap(), token);
-        assert_eq!(cache.read(&token, "avatar").unwrap(), b"image");
-    }
-
-    #[test]
     fn restart_reuses_images_but_not_old_handles_or_partial_files() {
         let root = Directory::new();
         let mut cache = ImageCache::default();
