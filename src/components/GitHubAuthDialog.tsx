@@ -1,6 +1,7 @@
 import { IconExternalLink } from '@tabler/icons-react'
 import { type FormEvent, type ForwardedRef, forwardRef, useState } from 'react'
 
+import { withGithubSessionChange } from '../services/github/sync'
 import { auth } from '../services/tauri/auth-client'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
@@ -24,7 +25,7 @@ export const GitHubAuthDialog = forwardRef<HTMLDialogElement, GitHubAuthDialogPr
     onPendingChange?.(true)
 
     try {
-      await auth.connectGithub(accessToken)
+      await withGithubSessionChange(() => auth.connectGithub(accessToken))
       githubDialogLog('connectGithub: connected')
       appToast.success('GitHub connected.')
       closeDialog(ref)

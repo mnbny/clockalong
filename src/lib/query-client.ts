@@ -35,10 +35,16 @@ type GithubRepositoryQueryParams = {
 }
 
 type GithubWorkItemSyncQueryParams = {
-  issues: boolean
-  limit: number
-  pullRequests: boolean
   repositories: string
+}
+
+type GithubClosedPullRequestsQueryParams = {
+  repositories: string
+  viewerId: number
+}
+
+type GithubViewerQueryParams = {
+  lifecycle: number
 }
 
 function spreadQueryKeySegments(keys?: QueryKeySegments<unknown>) {
@@ -88,14 +94,13 @@ export const queryKeys = {
   },
   github: {
     all: ['github'] as const,
+    closedPullRequests: (keys?: QueryKeySegments<GithubClosedPullRequestsQueryParams>) =>
+      ['github', 'closed-pull-requests', ...spreadQueryKeySegments(keys)] as const,
     repositoryLabels: (keys?: QueryKeySegments<GithubRepositoryQueryParams>) =>
       ['github', 'repository-labels', ...spreadQueryKeySegments(keys)] as const,
     repositories: ['github', 'repositories'] as const,
-    repositoryIssues: (keys?: QueryKeySegments<GithubRepositoryQueryParams>) =>
-      ['github', 'repository-issues', ...spreadQueryKeySegments(keys)] as const,
-    repositoryPullRequests: (keys?: QueryKeySegments<GithubRepositoryQueryParams>) =>
-      ['github', 'repository-pull-requests', ...spreadQueryKeySegments(keys)] as const,
-    viewer: ['github', 'viewer'] as const,
+    viewer: (keys?: QueryKeySegments<GithubViewerQueryParams>) =>
+      ['github', 'viewer', ...spreadQueryKeySegments(keys)] as const,
     workItemSync: (keys?: QueryKeySegments<GithubWorkItemSyncQueryParams>) =>
       ['github', 'work-item-sync', ...spreadQueryKeySegments(keys)] as const,
   },

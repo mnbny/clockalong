@@ -1,57 +1,43 @@
 import type { RestEndpointMethodTypes } from '@octokit/rest'
 import type { PropsWithChildren } from 'react'
 
-import { queryOptions, useQuery } from '@tanstack/react-query'
-import { createContext, createElement, useContext, useMemo } from 'react'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 
 import { useAppAuth } from '../../hooks/useAppAuth'
-import { queryKeys } from '../../lib/query-client'
+import { queryClient, queryKeys } from '../../lib/query-client'
 import { getErrorMessage } from '../../utils/errors'
-import { pick } from '../../utils/objects'
-import {
-  defaultGithubWorkItemSyncLimit,
-  type GithubSelectedRepository,
-  type GithubVisibleWorkItemTypes,
-  maxGithubWorkItemSyncLimit,
-} from '../storage/config'
+import { type GithubSelectedRepository } from '../storage/config'
 import { useStorage } from '../storage/useStorage'
 import { createGithubClient } from './client'
 import { getGithubWorkItemSyncIntervalMilliseconds, type GithubWorkItemSyncIntervalOption } from './sync-settings'
-import { githubWorkItemCache } from './work-item-cache'
+import { type GithubViewer, githubWorkItemCache, normalizeGithubScopeSignature } from './work-item-cache'
+import { normalizeGithubUsername } from './work-item-filters'
 
-type GithubIssue = RestEndpointMethodTypes['issues']['listForRepo']['response']['data'][number]
-type GithubMentionedIssue = RestEndpointMethodTypes['issues']['listForAuthenticatedUser']['response']['data'][number]
+export const githubOpenPullRequestsPageSize = 100
+export const githubClosedPullRequestsPageSize = 15
+export const githubMaxSyncPages = 100
+
+const githubApiOrigin = 'https://api.github.com'
+
 type GithubPullRequest = RestEndpointMethodTypes['pulls']['list']['response']['data'][number]
-type GithubPullRequestDetails = RestEndpointMethodTypes['pulls']['get']['response']['data']
-type GithubIssueData = GithubIssue | GithubMentionedIssue
-type GithubPullRequestData = GithubPullRequest | GithubPullRequestDetails
+type GithubMentionedIssue = RestEndpointMethodTypes['issues']['list']['response']['data'][number]
 
-const storedGithubIssueItemFields = ['labels'] as const satisfies ReadonlyArray<keyof GithubIssueData>
-const storedGithubPullRequestItemFields = ['labels'] as const satisfies ReadonlyArray<keyof GithubPullRequestData>
-
-type StoredGithubIssueItem = Pick<GithubIssueData, (typeof storedGithubIssueItemFields)[number]>
-type StoredGithubPullRequestItem = Pick<GithubPullRequestData, (typeof storedGithubPullRequestItemFields)[number]>
-
-export type GithubWorkItemType = 'issue' | 'pullRequest'
-export type GithubWorkItemInvolvementReason = 'mentioned' | 'reviewRequested'
-
-export type GithubIssueWorkItem = {
-  author: string | null
-  authorAvatarUrl: string | null
-  id: string
-  involvementReasons?: GithubWorkItemInvolvementReason[]
-  item: StoredGithubIssueItem
-  number: number
-  repositoryFullName: string
-  repositoryOwner: string
-  repositoryUrl: string
-  state: string
-  syncedAt: string
-  title: string
-  type: 'issue'
-  updatedAt: string
-  url: string
+export type StoredGithubPullRequestItem = {
+  labels: Array<string | { name?: string }>
 }
+
+export type GithubWorkItemType = 'pullRequest'
+export type GithubWorkItemInvolvementReason = 'mentioned' | 'reviewRequested'
 
 export type GithubPullRequestWorkItem = {
   author: string | null
@@ -73,55 +59,157 @@ export type GithubPullRequestWorkItem = {
   url: string
 }
 
-export type SyncedGithubWorkItem = GithubIssueWorkItem | GithubPullRequestWorkItem
+export type SyncedGithubWorkItem = GithubPullRequestWorkItem
+
+export type RawGithubClosedPullRequest = {
+  pullRequest: GithubPullRequest
+  repository: GithubSelectedRepository
+}
+
+type GithubClosedRepoState = {
+  buffer: RawGithubClosedPullRequest[]
+  initialized: boolean
+  nextUrl: string | null
+  seenNextUrls: string[]
+}
+
+export type GithubClosedPullRequestsPageParam = {
+  emittedIds: string[]
+  repos: Record<string, GithubClosedRepoState>
+} | null
 
 type GithubWorkItemSyncOptions = {
+  maxPages?: number
   repositories: GithubSelectedRepository[]
-  syncLimit: number
-  visibleWorkItemTypes: GithubVisibleWorkItemTypes
+  signal?: AbortSignal
 }
 
 type GithubWorkItemSyncResult = {
-  issuesFetched: number
   itemsDeleted: number
   itemsStored: number
+  pagesFetched: number
   pullRequestsFetched: number
   repositoriesSynced: number
+  viewerId: number | null
+}
+
+export async function ensureGithubViewer(signal?: AbortSignal) {
+  throwIfAborted(signal)
+  if (githubWorkItemCache.isSuspended()) {
+    throw new Error('GitHub account is changing')
+  }
+  const cached = githubWorkItemCache.getViewer()
+  if (cached) {
+    return cached
+  }
+
+  const lifecycle = githubWorkItemCache.getLifecycle()
+  return queryClient.fetchQuery({
+    queryKey: queryKeys.github.viewer({ params: { lifecycle } }),
+    queryFn: async ({ signal: querySignal }) => {
+      const github = await createGithubClient()
+      throwIfAborted(querySignal)
+      const response = await github.rest.users.getAuthenticated({
+        request: { signal: querySignal },
+      })
+      const data = response?.data
+      if (!data || typeof data.id !== 'number' || typeof data.login !== 'string' || !data.login) {
+        throw new Error('Invalid GitHub viewer response')
+      }
+      return githubWorkItemCache.setViewer(
+        {
+          avatarUrl: data.avatar_url ?? null,
+          id: data.id,
+          login: data.login,
+        },
+        lifecycle,
+      )
+    },
+    staleTime: Infinity,
+  })
 }
 
 function useGithubSyncData() {
+  const activeQueryClient = useQueryClient()
   const authState = useAppAuth()
-  const [githubSelectedRepositories] = useStorage('githubSelectedRepositories')
-  const [githubVisibleWorkItemTypes] = useStorage('githubVisibleWorkItemTypes')
-  const [githubWorkItemSyncLimit] = useStorage('githubWorkItemSyncLimit')
+  const [githubSelectedRepositories, , , repositoriesState] = useStorage('githubSelectedRepositories')
   const [githubWorkItemSyncInterval] = useStorage('githubWorkItemSyncInterval')
+  const repositoriesLoaded = repositoriesState?.loaded ?? true
+  const repositoriesError = repositoriesState?.error ?? null
   const githubAuthenticated = authState.value.githubAuthenticated && !authState.loading
-  const normalizedSyncLimit = normalizeGithubWorkItemSyncLimit(githubWorkItemSyncLimit)
-  const repositorySignature = useMemo(
-    () =>
-      githubSelectedRepositories
-        .map(repository => repository.fullName)
-        .sort()
-        .join('|'),
+  const wasAuthenticatedRef = useRef(false)
+  const sortedRepositories = useMemo(
+    () => [...githubSelectedRepositories].sort((left, right) => left.fullName.localeCompare(right.fullName)),
     [githubSelectedRepositories],
   )
+  const repositorySignature = useMemo(
+    () => normalizeGithubScopeSignature(sortedRepositories.map(repository => repository.fullName)),
+    [sortedRepositories],
+  )
+
+  useEffect(() => {
+    if (githubAuthenticated) {
+      wasAuthenticatedRef.current = true
+      return
+    }
+    if (!authState.loading && wasAuthenticatedRef.current) {
+      wasAuthenticatedRef.current = false
+      githubWorkItemCache.invalidate()
+    }
+  }, [authState.loading, githubAuthenticated])
+
+  useEffect(() => {
+    if (!githubAuthenticated || !repositoriesLoaded) {
+      githubWorkItemCache.setActiveScope(null)
+      return
+    }
+    githubWorkItemCache.setActiveScope(sortedRepositories.map(repository => repository.fullName))
+    void activeQueryClient.cancelQueries({
+      queryKey: queryKeys.github.workItemSync(),
+      predicate: query => {
+        const params = query.queryKey[2]
+        return !(
+          params &&
+          typeof params === 'object' &&
+          'repositories' in params &&
+          (params as { repositories?: unknown }).repositories === repositorySignature
+        )
+      },
+    })
+  }, [activeQueryClient, githubAuthenticated, repositoriesLoaded, repositorySignature, sortedRepositories])
+
+  const viewerQuery = useQuery({
+    enabled: githubAuthenticated,
+    queryKey: queryKeys.github.viewer(),
+    queryFn: ({ signal }) => ensureGithubViewer(signal),
+    staleTime: Infinity,
+  })
   const syncQuery = useQuery(
     githubWorkItemSyncQueryOptions({
-      enabled: githubAuthenticated,
+      enabled: githubAuthenticated && repositoriesLoaded,
       interval: githubWorkItemSyncInterval,
-      repositories: githubSelectedRepositories,
+      repositories: sortedRepositories,
       repositorySignature,
-      syncLimit: normalizedSyncLimit,
-      visibleWorkItemTypes: githubVisibleWorkItemTypes,
     }),
   )
+  const viewer = useSyncExternalStore(
+    githubWorkItemCache.subscribe,
+    githubWorkItemCache.getViewer,
+    githubWorkItemCache.getViewer,
+  )
+  const syncNow = useCallback(() => syncQuery.refetch(), [syncQuery])
+
   return {
     lastSyncResult: syncQuery.data ?? null,
-    syncNow: syncQuery.refetch,
     queries: {
       syncQuery,
+      viewerQuery,
     },
+    repositoriesError,
+    repositoriesLoaded,
+    syncNow,
     syncing: syncQuery.isFetching,
+    viewer,
   }
 }
 
@@ -130,31 +218,26 @@ export function githubWorkItemSyncQueryOptions({
   interval,
   repositories,
   repositorySignature,
-  syncLimit,
-  visibleWorkItemTypes,
-}: GithubWorkItemSyncOptions & {
+}: {
   enabled: boolean
   interval: GithubWorkItemSyncIntervalOption
+  repositories: GithubSelectedRepository[]
   repositorySignature: string
 }) {
   return queryOptions({
     queryKey: queryKeys.github.workItemSync({
       params: {
-        issues: visibleWorkItemTypes.issues,
-        limit: syncLimit,
-        pullRequests: visibleWorkItemTypes.pullRequests,
         repositories: repositorySignature,
       },
     }),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       syncGithubWorkItems({
         repositories,
-        syncLimit,
-        visibleWorkItemTypes,
+        signal,
       }),
     enabled,
     refetchInterval: getGithubWorkItemSyncIntervalMilliseconds(interval),
-    staleTime: 60_000,
+    staleTime: () => (githubWorkItemCache.matchesCommitted(repositorySignature) ? 60_000 : 0),
   })
 }
 
@@ -173,328 +256,454 @@ export function useGithubSync() {
   return context
 }
 
-export const clearSyncedGithubWorkItems = githubWorkItemCache.clear
+let sessionChanges = 0
 
-async function syncGithubWorkItems({ repositories, syncLimit, visibleWorkItemTypes }: GithubWorkItemSyncOptions) {
-  const syncedAt = new Date().toISOString()
-  const syncGeneration = githubWorkItemCache.beginSync()
-  const scope = { repositories: repositories.map(repository => repository.fullName), visibleWorkItemTypes }
-  const syncedWorkItemsById = new Map<string, SyncedGithubWorkItem>()
-  let issuesFetched = 0
-  let itemsStored = 0
-  let pullRequestsFetched = 0
-
-  githubSyncLog('work item sync start', {
-    repositories: repositories.map(repository => repository.fullName),
-    syncLimit,
-    visibleWorkItemTypes,
-  })
+export async function withGithubSessionChange<T>(operation: () => Promise<T>) {
+  sessionChanges++
+  githubWorkItemCache.suspend()
+  await queryClient.cancelQueries({ queryKey: queryKeys.github.all })
+  queryClient.removeQueries({ queryKey: queryKeys.github.all })
   try {
-    if (!repositories.length || (!visibleWorkItemTypes.issues && !visibleWorkItemTypes.pullRequests)) {
-      const persistenceResult = await githubWorkItemCache.replace([], syncGeneration, scope)
+    return await operation()
+  } finally {
+    sessionChanges--
+    if (sessionChanges === 0) {
+      githubWorkItemCache.resume()
+      void queryClient.invalidateQueries({ queryKey: queryKeys.github.all })
+    }
+  }
+}
+
+export async function clearSyncedGithubWorkItems() {
+  const count = await githubWorkItemCache.clear()
+  await queryClient.cancelQueries({ queryKey: queryKeys.github.all })
+  queryClient.removeQueries({ queryKey: queryKeys.github.all })
+  return count
+}
+
+export async function syncGithubWorkItems({
+  maxPages = githubMaxSyncPages,
+  repositories,
+  signal,
+}: GithubWorkItemSyncOptions) {
+  throwIfAborted(signal)
+  const syncedAt = new Date().toISOString()
+  const repositoryFullNames = repositories.map(repository => repository.fullName)
+  const syncGeneration = githubWorkItemCache.beginSync(repositoryFullNames)
+  const scope = { repositories: repositoryFullNames }
+  const syncedWorkItemsById = new Map<string, SyncedGithubWorkItem>()
+  let totalPagesFetched = 0
+
+  githubSyncLog('work item sync start', { repositories: repositoryFullNames })
+  try {
+    if (!repositories.length) {
+      const currentViewer = githubWorkItemCache.getViewer()
+      const persistenceResult = await githubWorkItemCache.replace([], syncGeneration, scope, currentViewer)
       const emptyResult = {
-        issuesFetched,
         itemsDeleted: persistenceResult.deleted,
-        itemsStored,
-        pullRequestsFetched,
-        repositoriesSynced: repositories.length,
+        itemsStored: persistenceResult.stored,
+        pagesFetched: 0,
+        pullRequestsFetched: 0,
+        repositoriesSynced: 0,
+        viewerId: currentViewer?.id ?? null,
       } satisfies GithubWorkItemSyncResult
 
       githubSyncLog('work item sync complete', emptyResult)
-
       return emptyResult
     }
 
+    const viewer = await ensureGithubViewer(signal)
+    githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames)
     const github = await createGithubClient()
+    githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames)
 
     for (const repository of repositories) {
-      if (visibleWorkItemTypes.issues) {
-        const issuesResponse = await github.rest.issues.listForRepo({
-          direction: 'desc',
-          owner: repository.owner,
-          per_page: syncLimit,
-          repo: repository.name,
-          sort: 'updated',
-          state: 'open',
-        })
-        const issueItems = issuesResponse.data.flatMap(issue => toSyncedGithubIssue({ issue, repository, syncedAt }))
+      const pageResult = await readGithubPaginatedPages({
+        maxPages,
+        onPage: () => githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames),
+        parseItem: validateGithubPullRequest,
+        requestFirstPage: pageSignal =>
+          github.rest.pulls.list({
+            direction: 'asc',
+            owner: repository.owner,
+            per_page: githubOpenPullRequestsPageSize,
+            repo: repository.name,
+            request: { signal: pageSignal },
+            sort: 'created',
+            state: 'open',
+          }),
+        requestNextPage: (url, pageSignal) => github.request({ method: 'GET', request: { signal: pageSignal }, url }),
+        signal,
+      })
+      totalPagesFetched += pageResult.pagesFetched
 
-        issuesFetched += issueItems.length
-        addGithubWorkItems(syncedWorkItemsById, issueItems)
-      }
-
-      if (visibleWorkItemTypes.pullRequests) {
-        const openPullRequestsResponse = await github.rest.pulls.list({
-          direction: 'desc',
-          owner: repository.owner,
-          per_page: syncLimit,
-          repo: repository.name,
-          sort: 'updated',
-          state: 'open',
+      for (const pullRequest of pageResult.items) {
+        if (pullRequest.state.toLowerCase() !== 'open') continue
+        const item = toSyncedGithubPullRequest({
+          involvementReasons: isViewerReviewRequested(pullRequest.requested_reviewers, viewer)
+            ? ['reviewRequested']
+            : [],
+          pullRequest,
+          repository,
+          syncedAt,
         })
-        const closedPullRequestsResponse = await github.rest.pulls.list({
-          direction: 'desc',
-          owner: repository.owner,
-          per_page: syncLimit,
-          repo: repository.name,
-          sort: 'updated',
-          state: 'closed',
-        })
-        const pullRequestItems = [...openPullRequestsResponse.data, ...closedPullRequestsResponse.data].flatMap(
-          pullRequest => toSyncedGithubPullRequest({ pullRequest, repository, syncedAt }),
+        const existingItem = syncedWorkItemsById.get(item.id)
+        syncedWorkItemsById.set(
+          item.id,
+          existingItem
+            ? {
+                ...item,
+                involvementReasons: mergeGithubWorkItemInvolvementReasons(
+                  existingItem.involvementReasons,
+                  item.involvementReasons,
+                ),
+              }
+            : item,
         )
-
-        pullRequestsFetched += pullRequestItems.length
-        addGithubWorkItems(syncedWorkItemsById, pullRequestItems)
       }
     }
 
-    await syncGithubMentionedWorkItems({
-      github,
-      repositories,
-      syncLimit,
-      syncedAt,
-      syncedWorkItemsById,
-      visibleWorkItemTypes,
+    const mentionsResult = await readGithubPaginatedPages({
+      maxPages,
+      onPage: () => githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames),
+      parseItem: validateGithubMentionedIssue,
+      requestFirstPage: pageSignal =>
+        github.rest.issues.list({
+          direction: 'asc',
+          filter: 'mentioned',
+          per_page: githubOpenPullRequestsPageSize,
+          request: { signal: pageSignal },
+          sort: 'created',
+          state: 'open',
+        }),
+      requestNextPage: (url, pageSignal) => github.request({ method: 'GET', request: { signal: pageSignal }, url }),
+      signal,
     })
-    await syncGithubReviewRequestWorkItems({
-      github,
-      repositories,
-      syncLimit,
-      syncedAt,
-      syncedWorkItemsById,
-      visibleWorkItemTypes,
-    })
+    totalPagesFetched += mentionsResult.pagesFetched
+
+    const repositoriesByLowerFullName = new Map(
+      repositories.map(repository => [repository.fullName.toLowerCase(), repository]),
+    )
+    for (const issue of mentionsResult.items) {
+      if (!issue.pull_request) continue
+      const repositoryFullName = getGithubIssueRepositoryFullName(issue)
+      if (!repositoryFullName) continue
+      const repository = repositoriesByLowerFullName.get(repositoryFullName.toLowerCase())
+      if (!repository) continue
+
+      const id = getGithubWorkItemId(repository.fullName, 'pullRequest', issue.number)
+      const existingItem = syncedWorkItemsById.get(id)
+      if (!existingItem) continue
+
+      syncedWorkItemsById.set(id, {
+        ...existingItem,
+        involvementReasons: mergeGithubWorkItemInvolvementReasons(existingItem.involvementReasons, ['mentioned']),
+      })
+    }
 
     const syncedWorkItems = [...syncedWorkItemsById.values()]
-
-    const upsertResult = await githubWorkItemCache.replace(syncedWorkItems, syncGeneration, scope)
-    itemsStored += upsertResult.stored
+    const upsertResult = await githubWorkItemCache.replace(syncedWorkItems, syncGeneration, scope, viewer)
 
     const result = {
-      issuesFetched,
       itemsDeleted: upsertResult.deleted,
-      itemsStored,
-      pullRequestsFetched,
+      itemsStored: upsertResult.stored,
+      pagesFetched: totalPagesFetched,
+      pullRequestsFetched: syncedWorkItems.length,
       repositoriesSynced: repositories.length,
+      viewerId: viewer.id,
     } satisfies GithubWorkItemSyncResult
 
     githubSyncLog('work item sync complete', result)
-
     return result
   } catch (error) {
     githubSyncLog('work item sync failed', {
       error: getErrorMessage(error),
-      repositories: repositories.map(repository => repository.fullName),
+      repositories: repositoryFullNames,
       database: githubWorkItemCache.database.name,
     })
     throw error
+  } finally {
+    githubWorkItemCache.endSync(syncGeneration)
   }
 }
 
-async function syncGithubMentionedWorkItems({
-  github,
+export async function fetchClosedGithubPullRequestsPage({
+  pageParam,
   repositories,
-  syncLimit,
-  syncedAt,
-  syncedWorkItemsById,
-  visibleWorkItemTypes,
+  signal,
+  viewerId,
 }: {
-  github: Awaited<ReturnType<typeof createGithubClient>>
+  pageParam: GithubClosedPullRequestsPageParam
   repositories: GithubSelectedRepository[]
-  syncLimit: number
-  syncedAt: string
-  syncedWorkItemsById: Map<string, SyncedGithubWorkItem>
-  visibleWorkItemTypes: GithubVisibleWorkItemTypes
+  signal?: AbortSignal
+  viewerId: number
 }) {
-  const repositoriesByFullName = new Map(repositories.map(repository => [repository.fullName, repository]))
-  const response = await github.rest.issues.listForAuthenticatedUser({
-    direction: 'desc',
-    filter: 'mentioned',
-    per_page: syncLimit,
-    sort: 'updated',
-    state: 'open',
+  throwIfAborted(signal)
+  const lifecycle = githubWorkItemCache.getLifecycle()
+  if (githubWorkItemCache.getViewer()?.id !== viewerId) {
+    throw new Error('GitHub viewer changed; reconnect to verify the account')
+  }
+
+  const sortedRepositories = [...repositories].sort((left, right) => left.fullName.localeCompare(right.fullName))
+  if (!sortedRepositories.length) {
+    return {
+      items: [] as RawGithubClosedPullRequest[],
+      nextPageParam: undefined as GithubClosedPullRequestsPageParam | undefined,
+      viewerId,
+    }
+  }
+
+  const github = await createGithubClient()
+  throwIfAborted(signal)
+
+  const emittedIds = new Set(pageParam?.emittedIds ?? [])
+  const repoStates = sortedRepositories.map(repository => {
+    const previous = pageParam?.repos[repository.fullName]
+    return {
+      buffer: previous ? [...previous.buffer] : [],
+      initialized: previous?.initialized ?? false,
+      nextUrl: previous?.nextUrl ?? null,
+      repository,
+      seenNextUrls: previous ? [...previous.seenNextUrls] : [],
+    }
   })
 
-  for (const issue of response.data) {
-    const repository = issue.repository?.full_name ? repositoriesByFullName.get(issue.repository.full_name) : undefined
+  const fetchedThisPage = new Set<string>()
+  const refillRepo = async (state: (typeof repoStates)[number]) => {
+    if (state.buffer.length > 0 || fetchedThisPage.has(state.repository.fullName)) return
+    if (state.initialized && !state.nextUrl) return
+    throwIfAborted(signal)
+    if (state.seenNextUrls.length >= githubMaxSyncPages) {
+      throw new Error('GitHub pagination exceeded page limit')
+    }
+    fetchedThisPage.add(state.repository.fullName)
 
-    if (!repository) {
-      continue
+    const response = state.initialized
+      ? await github.request({ method: 'GET', request: { signal }, url: state.nextUrl! })
+      : await github.rest.pulls.list({
+          direction: 'desc',
+          owner: state.repository.owner,
+          per_page: githubClosedPullRequestsPageSize,
+          repo: state.repository.name,
+          request: { signal },
+          sort: 'updated',
+          state: 'closed',
+        })
+    throwIfAborted(signal)
+    if (githubWorkItemCache.getLifecycle() !== lifecycle || githubWorkItemCache.getViewer()?.id !== viewerId) {
+      throw new Error('GitHub viewer changed; reconnect to verify the account')
     }
 
-    if (issue.pull_request) {
-      if (!visibleWorkItemTypes.pullRequests) {
-        continue
+    const pageItems = readValidatedPageItems(response, validateGithubPullRequest)
+      .filter(pullRequest => pullRequest.state.toLowerCase() === 'closed')
+      .map(pullRequest => ({ pullRequest, repository: state.repository }))
+      .sort(compareClosedPullRequestEntries)
+
+    const nextUrl = parseGithubNextPageUrl(getResponseLinkHeader(response))
+    if (nextUrl && state.seenNextUrls.includes(nextUrl)) {
+      throw new Error('Repeated GitHub pagination link')
+    }
+
+    state.buffer = pageItems
+    state.initialized = true
+    state.nextUrl = nextUrl
+    if (nextUrl) state.seenNextUrls.push(nextUrl)
+  }
+
+  const items: RawGithubClosedPullRequest[] = []
+  while (items.length < githubClosedPullRequestsPageSize) {
+    for (const state of repoStates) {
+      if (
+        state.buffer.length === 0 &&
+        !fetchedThisPage.has(state.repository.fullName) &&
+        (!state.initialized || state.nextUrl !== null)
+      ) {
+        await refillRepo(state)
       }
-
-      await addGithubRelevantPullRequest({
-        github,
-        involvementReason: 'mentioned',
-        number: issue.number,
-        repository,
-        syncedAt,
-        syncedWorkItemsById,
-      })
-      continue
     }
 
-    if (!visibleWorkItemTypes.issues) {
-      continue
+    let bestIndex = -1
+    for (let index = 0; index < repoStates.length; index++) {
+      const head = repoStates[index].buffer[0]
+      if (!head) continue
+      if (bestIndex === -1 || compareClosedPullRequestEntries(head, repoStates[bestIndex].buffer[0]) < 0) {
+        bestIndex = index
+      }
     }
 
-    addGithubWorkItems(
-      syncedWorkItemsById,
-      toSyncedGithubIssue({
-        involvementReasons: ['mentioned'],
-        issue,
-        repository,
-        syncedAt,
-      }),
-    )
+    if (bestIndex === -1) break
+
+    const nextEntry = repoStates[bestIndex].buffer.shift()!
+    const entryId = getGithubWorkItemId(nextEntry.repository.fullName, 'pullRequest', nextEntry.pullRequest.number)
+    if (emittedIds.has(entryId)) continue
+    emittedIds.add(entryId)
+    items.push(nextEntry)
   }
+
+  if (githubWorkItemCache.getLifecycle() !== lifecycle || githubWorkItemCache.getViewer()?.id !== viewerId) {
+    throw new Error('GitHub viewer changed; reconnect to verify the account')
+  }
+
+  const hasMore = repoStates.some(state => state.buffer.length > 0 || state.nextUrl !== null)
+  const nextPageParam: GithubClosedPullRequestsPageParam | undefined = hasMore
+    ? {
+        emittedIds: [...emittedIds],
+        repos: Object.fromEntries(
+          repoStates.map(state => [
+            state.repository.fullName,
+            {
+              buffer: state.buffer,
+              initialized: state.initialized,
+              nextUrl: state.nextUrl,
+              seenNextUrls: state.seenNextUrls,
+            },
+          ]),
+        ),
+      }
+    : undefined
+
+  return { items, nextPageParam, viewerId }
 }
 
-async function syncGithubReviewRequestWorkItems({
-  github,
-  repositories,
-  syncLimit,
-  syncedAt,
-  syncedWorkItemsById,
-  visibleWorkItemTypes,
-}: {
-  github: Awaited<ReturnType<typeof createGithubClient>>
-  repositories: GithubSelectedRepository[]
-  syncLimit: number
-  syncedAt: string
-  syncedWorkItemsById: Map<string, SyncedGithubWorkItem>
-  visibleWorkItemTypes: GithubVisibleWorkItemTypes
-}) {
-  if (!visibleWorkItemTypes.pullRequests) {
-    return
-  }
-
-  for (const repository of repositories) {
-    const response = await github.rest.search.issuesAndPullRequests({
-      order: 'desc',
-      per_page: syncLimit,
-      q: `repo:${repository.fullName} is:open is:pr user-review-requested:@me`,
-      sort: 'updated',
-    })
-
-    for (const pullRequest of response.data.items) {
-      await addGithubRelevantPullRequest({
-        github,
-        involvementReason: 'reviewRequested',
-        number: pullRequest.number,
-        repository,
-        syncedAt,
-        syncedWorkItemsById,
-      })
-    }
-  }
-}
-
-async function addGithubRelevantPullRequest({
-  github,
-  involvementReason,
-  number,
-  repository,
-  syncedAt,
-  syncedWorkItemsById,
-}: {
-  github: Awaited<ReturnType<typeof createGithubClient>>
-  involvementReason: GithubWorkItemInvolvementReason
-  number: number
-  repository: GithubSelectedRepository
-  syncedAt: string
-  syncedWorkItemsById: Map<string, SyncedGithubWorkItem>
-}) {
-  const id = getGithubWorkItemId(repository.fullName, 'pullRequest', number)
-  const existingItem = syncedWorkItemsById.get(id)
-
-  if (existingItem) {
-    syncedWorkItemsById.set(id, {
-      ...existingItem,
-      involvementReasons: mergeGithubWorkItemInvolvementReasons(existingItem.involvementReasons, [involvementReason]),
-    })
-    return
-  }
-
-  const response = await github.rest.pulls.get({
-    owner: repository.owner,
-    pull_number: number,
-    repo: repository.name,
+export function toClosedGithubWorkItem(entry: RawGithubClosedPullRequest) {
+  return toSyncedGithubPullRequest({
+    involvementReasons: [],
+    pullRequest: entry.pullRequest,
+    repository: entry.repository,
+    syncedAt: '',
   })
-  const pullRequestItem = toSyncedGithubPullRequest({
-    involvementReasons: [involvementReason],
-    pullRequest: response.data,
-    repository,
-    syncedAt,
-  })
-
-  addGithubWorkItems(syncedWorkItemsById, pullRequestItem)
 }
 
-function addGithubWorkItems(syncedWorkItemsById: Map<string, SyncedGithubWorkItem>, items: SyncedGithubWorkItem[]) {
-  for (const item of items) {
-    const existingItem = syncedWorkItemsById.get(item.id)
+async function readGithubPaginatedPages<T>({
+  maxPages,
+  onPage,
+  parseItem,
+  requestFirstPage,
+  requestNextPage,
+  signal,
+}: {
+  maxPages: number
+  onPage?: () => void
+  parseItem: (item: unknown) => T
+  requestFirstPage: (signal?: AbortSignal) => Promise<unknown>
+  requestNextPage: (url: string, signal?: AbortSignal) => Promise<unknown>
+  signal?: AbortSignal
+}) {
+  const items: T[] = []
+  const seenNextUrls = new Set<string>()
+  let nextUrl: string | null = null
+  let pagesFetched = 0
 
-    syncedWorkItemsById.set(
-      item.id,
-      existingItem
-        ? {
-            ...item,
-            involvementReasons: mergeGithubWorkItemInvolvementReasons(
-              existingItem.involvementReasons,
-              item.involvementReasons,
-            ),
-          }
-        : item,
-    )
+  while (true) {
+    throwIfAborted(signal)
+    const response = nextUrl === null ? await requestFirstPage(signal) : await requestNextPage(nextUrl, signal)
+    throwIfAborted(signal)
+
+    items.push(...readValidatedPageItems(response, parseItem))
+    pagesFetched++
+    onPage?.()
+
+    const candidateNextUrl = parseGithubNextPageUrl(getResponseLinkHeader(response))
+    if (!candidateNextUrl) break
+    if (seenNextUrls.has(candidateNextUrl)) throw new Error('Repeated GitHub pagination link')
+    if (pagesFetched >= maxPages) throw new Error('GitHub pagination exceeded page limit')
+    seenNextUrls.add(candidateNextUrl)
+    nextUrl = candidateNextUrl
   }
+
+  return { items, pagesFetched }
+}
+
+function readValidatedPageItems<T>(response: unknown, parseItem: (item: unknown) => T) {
+  if (!response || typeof response !== 'object' || !('data' in response) || !Array.isArray(response.data)) {
+    throw new Error('Invalid GitHub page response')
+  }
+  return response.data.map(parseItem)
+}
+
+function getResponseLinkHeader(response: unknown) {
+  if (!response || typeof response !== 'object' || !('headers' in response)) return undefined
+  const headers = (response as { headers?: Record<string, unknown> }).headers
+  return headers && typeof headers === 'object' ? (headers.link ?? headers.Link) : undefined
+}
+
+function parseGithubNextPageUrl(linkHeader: unknown) {
+  if (!linkHeader) return null
+  if (typeof linkHeader !== 'string') throw new Error('Invalid GitHub Link header')
+  const match = /<([^<>]+)>;\s*rel="next"/i.exec(linkHeader)
+  if (!match) return null
+  try {
+    const parsedUrl = new URL(match[1])
+    if (parsedUrl.origin !== githubApiOrigin) throw new Error('Invalid GitHub pagination link')
+    return parsedUrl.toString()
+  } catch {
+    throw new Error('Invalid GitHub pagination link')
+  }
+}
+
+function validateGithubPullRequest(item: unknown) {
+  const pr = item as Partial<GithubPullRequest> | null | undefined
+  if (
+    !pr ||
+    typeof pr !== 'object' ||
+    typeof pr.number !== 'number' ||
+    typeof pr.title !== 'string' ||
+    typeof pr.state !== 'string' ||
+    typeof pr.updated_at !== 'string' ||
+    typeof pr.html_url !== 'string' ||
+    typeof pr.base?.ref !== 'string' ||
+    typeof pr.head?.ref !== 'string'
+  ) {
+    throw new Error('Invalid GitHub pull request response')
+  }
+  return pr as GithubPullRequest
+}
+
+function validateGithubMentionedIssue(item: unknown) {
+  const issue = item as Partial<GithubMentionedIssue> | null | undefined
+  if (!issue || typeof issue !== 'object' || typeof issue.number !== 'number') {
+    throw new Error('Invalid GitHub mentioned issue response')
+  }
+  return issue as GithubMentionedIssue
+}
+
+function isViewerReviewRequested(requestedReviewers: GithubPullRequest['requested_reviewers'], viewer: GithubViewer) {
+  if (!requestedReviewers?.length) return false
+  const viewerLogin = normalizeGithubUsername(viewer.login)
+  return requestedReviewers.some(
+    reviewer =>
+      Boolean(reviewer) &&
+      (reviewer.id === viewer.id ||
+        (typeof reviewer.login === 'string' && normalizeGithubUsername(reviewer.login) === viewerLogin)),
+  )
+}
+
+function getGithubIssueRepositoryFullName(issue: GithubMentionedIssue) {
+  if (issue.repository?.full_name) return issue.repository.full_name
+  if (!issue.repository_url) return null
+  try {
+    const segments = new URL(issue.repository_url).pathname.split('/').filter(Boolean)
+    const reposIndex = segments.indexOf('repos')
+    return reposIndex >= 0 && segments.length >= reposIndex + 3
+      ? `${segments[reposIndex + 1]}/${segments[reposIndex + 2]}`
+      : null
+  } catch {
+    return null
+  }
+}
+
+function compareClosedPullRequestEntries(left: RawGithubClosedPullRequest, right: RawGithubClosedPullRequest) {
+  if (left.pullRequest.updated_at !== right.pullRequest.updated_at) {
+    return left.pullRequest.updated_at > right.pullRequest.updated_at ? -1 : 1
+  }
+  const leftId = getGithubWorkItemId(left.repository.fullName, 'pullRequest', left.pullRequest.number)
+  const rightId = getGithubWorkItemId(right.repository.fullName, 'pullRequest', right.pullRequest.number)
+  return leftId === rightId ? 0 : leftId > rightId ? -1 : 1
 }
 
 function mergeGithubWorkItemInvolvementReasons(...reasonGroups: Array<GithubWorkItemInvolvementReason[] | undefined>) {
   const reasons = new Set(reasonGroups.flatMap(reasonGroup => reasonGroup ?? []))
-
   return (['reviewRequested', 'mentioned'] as const).filter(reason => reasons.has(reason))
-}
-
-function toSyncedGithubIssue({
-  involvementReasons = [],
-  issue,
-  repository,
-  syncedAt,
-}: {
-  involvementReasons?: GithubWorkItemInvolvementReason[]
-  issue: GithubIssueData
-  repository: GithubSelectedRepository
-  syncedAt: string
-}): SyncedGithubWorkItem[] {
-  if (issue.pull_request) {
-    return []
-  }
-
-  return [
-    {
-      author: issue.user?.login ?? null,
-      authorAvatarUrl: issue.user?.avatar_url ?? null,
-      id: getGithubWorkItemId(repository.fullName, 'issue', issue.number),
-      involvementReasons,
-      item: pick(issue, ...storedGithubIssueItemFields),
-      number: issue.number,
-      repositoryFullName: repository.fullName,
-      repositoryOwner: repository.owner,
-      repositoryUrl: repository.url,
-      state: issue.state,
-      syncedAt,
-      title: issue.title,
-      type: 'issue',
-      updatedAt: issue.updated_at,
-      url: issue.html_url,
-    },
-  ]
 }
 
 function toSyncedGithubPullRequest({
@@ -504,35 +713,43 @@ function toSyncedGithubPullRequest({
   syncedAt,
 }: {
   involvementReasons?: GithubWorkItemInvolvementReason[]
-  pullRequest: GithubPullRequestData
+  pullRequest: GithubPullRequest
   repository: GithubSelectedRepository
   syncedAt: string
-}): SyncedGithubWorkItem[] {
-  return [
-    {
-      author: pullRequest.user?.login ?? null,
-      authorAvatarUrl: pullRequest.user?.avatar_url ?? null,
-      baseBranch: pullRequest.base.ref,
-      headBranch: pullRequest.head.ref,
-      id: getGithubWorkItemId(repository.fullName, 'pullRequest', pullRequest.number),
-      involvementReasons,
-      item: pick(pullRequest, ...storedGithubPullRequestItemFields),
-      number: pullRequest.number,
-      repositoryFullName: repository.fullName,
-      repositoryOwner: repository.owner,
-      repositoryUrl: repository.url,
-      state: pullRequest.state,
-      syncedAt,
-      title: pullRequest.title,
-      type: 'pullRequest',
-      updatedAt: pullRequest.updated_at,
-      url: pullRequest.html_url,
-    },
-  ]
+}) {
+  const labels = (pullRequest.labels ?? []).flatMap(label => {
+    const name = typeof label === 'string' ? label : label.name
+    return name ? [{ name }] : []
+  })
+
+  return {
+    author: pullRequest.user?.login ?? null,
+    authorAvatarUrl: pullRequest.user?.avatar_url ?? null,
+    baseBranch: pullRequest.base.ref,
+    headBranch: pullRequest.head.ref,
+    id: getGithubWorkItemId(repository.fullName, 'pullRequest', pullRequest.number),
+    involvementReasons,
+    item: { labels },
+    number: pullRequest.number,
+    repositoryFullName: repository.fullName,
+    repositoryOwner: repository.owner,
+    repositoryUrl: repository.url,
+    state: pullRequest.state,
+    syncedAt,
+    title: pullRequest.title,
+    type: 'pullRequest' as const,
+    updatedAt: pullRequest.updated_at,
+    url: pullRequest.html_url,
+  }
 }
 
-function getGithubWorkItemId(repositoryFullName: string, type: GithubWorkItemType, number: number) {
+export function getGithubWorkItemId(repositoryFullName: string, type: GithubWorkItemType, number: number) {
   return `${repositoryFullName}:${type}:${number}`
+}
+
+function throwIfAborted(signal?: AbortSignal) {
+  if (!signal?.aborted) return
+  throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError')
 }
 
 function githubSyncLog(message: string, details?: unknown) {
@@ -542,12 +759,4 @@ function githubSyncLog(message: string, details?: unknown) {
   }
 
   console.info(`[github sync] ${message}`, details)
-}
-
-function normalizeGithubWorkItemSyncLimit(syncLimit: number) {
-  if (!Number.isFinite(syncLimit)) {
-    return defaultGithubWorkItemSyncLimit
-  }
-
-  return Math.min(maxGithubWorkItemSyncLimit, Math.max(1, Math.floor(syncLimit)))
 }

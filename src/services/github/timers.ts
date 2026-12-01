@@ -5,32 +5,20 @@ import { type CreateTimeEntryRequest, type TimeEntryDtoImplV1 } from '../clockif
 import { createClockifyTimeEntry, stopClockifyTimeEntry } from '../clockify/time-entries'
 import { type ClockifyTimeEntryInterval, getClockifyTimeEntryTiming } from '../clockify/time-entry-interval'
 import {
-  formatGithubIssueDescriptionTemplate,
   formatGithubPullRequestDescriptionTemplate,
-  type GithubIssueDescriptionTemplateValues,
   type GithubPullRequestDescriptionTemplateValues,
 } from './description-template'
 import { getGithubWorkItemInternalRef } from './work-item-summaries'
 
 export function formatGithubWorkItemDescription({
-  issueTemplate,
-  issueTemplateFallback,
   item,
   pullRequestTemplate,
   pullRequestTemplateFallback,
 }: {
-  issueTemplate: string
-  issueTemplateFallback: string
   item: SyncedGithubWorkItem
   pullRequestTemplate: string
   pullRequestTemplateFallback: string
 }) {
-  if (item.type === 'issue') {
-    const values = getGithubIssueDescriptionValues(item)
-
-    return formatGithubIssueDescriptionTemplate(issueTemplate, values, { fallback: issueTemplateFallback })
-  }
-
   const values = getGithubPullRequestDescriptionValues(item)
 
   return formatGithubPullRequestDescriptionTemplate(pullRequestTemplate, values, {
@@ -38,20 +26,7 @@ export function formatGithubWorkItemDescription({
   })
 }
 
-export function getGithubIssueDescriptionValues(item: Extract<SyncedGithubWorkItem, { type: 'issue' }>) {
-  return {
-    author: item.author,
-    [internalRefTemplateToken]: getGithubWorkItemInternalRef(item),
-    number: item.number,
-    owner: item.repositoryOwner,
-    repository: item.repositoryFullName,
-    state: item.state,
-    title: item.title,
-    url: item.url,
-  } satisfies GithubIssueDescriptionTemplateValues
-}
-
-export function getGithubPullRequestDescriptionValues(item: Extract<SyncedGithubWorkItem, { type: 'pullRequest' }>) {
+export function getGithubPullRequestDescriptionValues(item: SyncedGithubWorkItem) {
   return {
     author: item.author,
     baseBranch: item.baseBranch,

@@ -11,7 +11,7 @@ import { TelegramAuthDialog, type TelegramAuthDialogHandle } from '../components
 import { useAppAuth } from '../hooks/useAppAuth'
 import { queryClient, queryKeys } from '../lib/query-client'
 import { clearSyncedClockifyTimeEntries } from '../services/clockify/sync'
-import { clearSyncedGithubWorkItems } from '../services/github/sync'
+import { clearSyncedGithubWorkItems, withGithubSessionChange } from '../services/github/sync'
 import { clearSyncedLinearTickets, withLinearSessionChange } from '../services/linear/sync'
 import { storage } from '../services/storage/config'
 import { auth, type ClockalongAuthProvider } from '../services/tauri/auth-client'
@@ -75,9 +75,10 @@ function SignInScreen() {
       }
 
       if (provider === 'github') {
-        await auth.disconnectGithub()
-        const clearedWorkItems = await clearSyncedGithubWorkItems()
-        await resetGithubQueryCache()
+        const clearedWorkItems = await withGithubSessionChange(async () => {
+          await auth.disconnectGithub()
+          return clearSyncedGithubWorkItems()
+        })
         signInLog('disconnectProvider: github disconnected')
         signInLog(`disconnectProvider: cleared_github_work_items=${clearedWorkItems}`)
         appToast.success('GitHub disconnected.')
@@ -252,11 +253,6 @@ async function clearClockifySessionState() {
 async function resetClockifyQueryCache() {
   await queryClient.cancelQueries({ queryKey: queryKeys.clockify.all })
   queryClient.removeQueries({ queryKey: queryKeys.clockify.all })
-}
-
-async function resetGithubQueryCache() {
-  await queryClient.cancelQueries({ queryKey: queryKeys.github.all })
-  queryClient.removeQueries({ queryKey: queryKeys.github.all })
 }
 
 function getProviderLabel(provider: ClockalongAuthProvider) {

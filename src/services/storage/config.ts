@@ -7,8 +7,6 @@ import {
 } from '../clockify/description-template'
 import { defaultClockifyEntrySyncDays, defaultClockifyEntrySyncInterval } from '../clockify/sync-settings'
 import {
-  defaultGithubIssueDescriptionTemplate,
-  defaultGithubIssueDescriptionTemplateFallback,
   defaultGithubPullRequestDescriptionTemplate,
   defaultGithubPullRequestDescriptionTemplateFallback,
 } from '../github/description-template'
@@ -80,12 +78,6 @@ export type GithubSelectedLabel = {
   color: string
   name: string
 }
-export type GithubVisibleWorkItemTypes = {
-  issues: boolean
-  pullRequests: boolean
-}
-export const defaultGithubWorkItemSyncLimit = 30
-export const maxGithubWorkItemSyncLimit = 100
 export type ThemeOption = (typeof themeOptions)[number]
 export type QuickTimerPreset = {
   descriptionTemplate: string
@@ -218,16 +210,6 @@ const storageConfig = {
     default: [] as GithubSelectedRepository[],
     version: 1,
   },
-  githubVisibleWorkItemTypes: {
-    type: 'object',
-    default: { issues: true, pullRequests: true } as GithubVisibleWorkItemTypes,
-    version: 1,
-  },
-  githubWorkItemSyncLimit: {
-    type: 'number',
-    default: defaultGithubWorkItemSyncLimit,
-    version: 1,
-  },
   githubWorkItemSyncInterval: {
     type: 'string',
     default: defaultGithubWorkItemSyncInterval,
@@ -243,19 +225,9 @@ const storageConfig = {
     default: [] as GithubSelectedLabel[],
     version: 1,
   },
-  githubShowClosedWorkItems: {
+  githubShowMentionedWorkItems: {
     type: 'boolean',
     default: false,
-    version: 1,
-  },
-  githubIssueDescriptionTemplate: {
-    type: 'string',
-    default: defaultGithubIssueDescriptionTemplate,
-    version: 1,
-  },
-  githubIssueDescriptionTemplateFallback: {
-    type: 'string',
-    default: defaultGithubIssueDescriptionTemplateFallback,
     version: 1,
   },
   githubPullRequestDescriptionTemplate: {

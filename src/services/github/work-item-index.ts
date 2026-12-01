@@ -11,7 +11,7 @@ export function withGithubRefKey(item: SyncedGithubWorkItem) {
       formatInternalRef({
         provider: 'github',
         repository: item.repositoryFullName,
-        itemType: item.type === 'issue' ? 'issue' : 'pr',
+        itemType: (item.type as string) === 'issue' ? 'issue' : 'pr',
         number: item.number,
       }),
     ),
@@ -58,7 +58,7 @@ export function getGithubIndexEntries(item: SyncedGithubWorkItem): GithubWorkIte
     type: item.type,
     state: item.state,
     title: item.title.toLowerCase(),
-    identifier: `${item.type === 'pullRequest' ? 'PR' : 'Issue'}#${item.number}`.toLowerCase(),
+    identifier: `${(item.type as string) === 'issue' ? 'Issue' : 'PR'}#${item.number}`.toLowerCase(),
   }))
 }
 
