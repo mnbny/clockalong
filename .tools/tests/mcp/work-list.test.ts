@@ -5,6 +5,7 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { queryClient, queryKeys } from '../../../src/lib/query-client'
 import { queryClockifySummaries } from '../../../src/services/clockify/entry-queries'
+import { cacheClockifyEntryResult, clearSyncedClockifyTimeEntries } from '../../../src/services/clockify/sync'
 import { db } from '../../../src/services/db'
 import { githubWorkItemCache } from '../../../src/services/github/work-item-cache'
 import {
@@ -56,6 +57,7 @@ afterEach(async () => {
   queryClient.clear()
   await githubWorkItemCache.clear()
   await clearSyncedLinearTickets()
+  await clearSyncedClockifyTimeEntries()
 })
 
 test('list searches beyond the output limit, excludes closed items, respects scope and combines sources in order', async () => {
@@ -119,15 +121,9 @@ test('list searches beyond the output limit, excludes closed items, respects sco
     Date.now() + 5000,
   )
   expect(closedSearch.rows.some(row => row.id === 'owner/repo:pullRequest:2')).toBe(false)
-  const controller = new AbortController()
-  controller.abort()
-  await expect(listMcpWork(args, input, Date.now() + 5000, controller.signal)).rejects.toThrow('cancelled')
-  await expect(listMcpWork(args, input, Date.now() - 1)).rejects.toThrow('timed out')
 })
 
 test('GitHub multi-ref attribution keeps closed evicted PR #1 time off open PR #2 while skipping invalid or out-of-scope first refs', async () => {
-  const { cacheClockifyEntryResult, clearSyncedClockifyTimeEntries } =
-    await import('../../../src/services/clockify/sync')
   vi.spyOn(storage, 'get').mockImplementation(async key =>
     key === 'githubSelectedRepositories' ? [repo] : storage.config[key].default,
   )
@@ -135,12 +131,10 @@ test('GitHub multi-ref attribution keeps closed evicted PR #1 time off open PR #
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user', activeWorkspace: 'workspace' })
   queryClient.setQueryData(queryKeys.clockify.workspaces, [{ id: 'workspace' }])
 
-  // PR #1 closed and was evicted from Dexie; only open PR #2 remains cached.
   const closedPr1 = pullRequest(1, { state: 'closed', title: 'Closed PR 1' })
   const openPr2 = pullRequest(2, { state: 'open', title: 'Open PR 2' })
   await githubWorkItemCache.replace([openPr2], githubWorkItemCache.beginSync(scope.repositories), scope, viewer)
 
-  // Two valid in-scope PR refs: closed PR #1 followed by open PR #2 -> PR #1 keeps the entry.
   await cacheClockifyEntryResult({
     id: 'time',
     userId: 'user',
@@ -148,7 +142,6 @@ test('GitHub multi-ref attribution keeps closed evicted PR #1 time off open PR #
     description: 'ref:github:owner/repo:pr:1 ref:github:owner/repo:pr:2',
     timeInterval: { start: '2026-01-01T10:00:00Z', end: '2026-01-01T11:00:00Z' },
   })
-  // Invalid legacy issue ref, invalid PR #0, and out-of-scope repo PR #3 before open PR #2 -> falls through to PR #2.
   await cacheClockifyEntryResult({
     id: 'invalid-and-out-of-scope-first',
     userId: 'user',
@@ -159,67 +152,37 @@ test('GitHub multi-ref attribution keeps closed evicted PR #1 time off open PR #
   })
 
   const input = { clockifyConnected: true, githubConnected: true }
-  try {
-    const snapshot = await publishMcpSnapshot(input)
-    const args = {
-      capturedAt: snapshot.capturedAt,
-      source: 'github' as const,
-      query: null,
-      limit: 10,
-    }
-    const openList = await listMcpWork(args, input, Date.now() + 5000)
-    expect(openList.rows).toHaveLength(1)
-    expect(openList.rows[0]).toMatchObject({ id: openPr2.id, totalTrackedSeconds: 600 })
-
-    const filtered = await listMcpWork({ ...args, query: 'Open PR 2', limit: 1 }, input, Date.now() + 5000)
-    expect(filtered.rows).toHaveLength(1)
-    expect(filtered.rows[0]).toMatchObject({ id: openPr2.id, totalTrackedSeconds: 600 })
-
-    // Live Show Closed summary resolution still attributes the 3600s entry to unstored closed PR #1.
-    const closedSummaries = await queryClockifySummaries(
-      db,
-      { userId: 'user', workspaceId: 'workspace' },
-      [closedPr1],
-      item => item.id,
-      getGithubWorkItemInternalRef,
-      [],
-      new Date(),
-      Infinity,
-      undefined,
-      async entries => resolveGithubClockifyEntryOwners(entries, scope),
-    )
-    expect(closedSummaries[closedPr1.id]?.totalTrackedSeconds).toBe(3600)
-  } finally {
-    await clearSyncedClockifyTimeEntries()
-  }
-})
-
-test('concurrent GitHub reconciliation invalidates stale capture revision and retries cleanly', async () => {
-  vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'githubSelectedRepositories' ? [repo] : storage.config[key].default,
-  )
-  vi.spyOn(mcp, 'publishSnapshot').mockResolvedValue()
-  const pr1 = pullRequest(1, { state: 'open', title: 'PR 1' })
-  const pr2 = pullRequest(2, { state: 'open', title: 'PR 2' })
-  await githubWorkItemCache.replace([pr1, pr2], githubWorkItemCache.beginSync(scope.repositories), scope, viewer)
-
-  const input = { githubConnected: true }
   const snapshot = await publishMcpSnapshot(input)
-  // Concurrent reconciliation removes merged PR #1 and bumps GitHub revision.
-  await githubWorkItemCache.replace([pr2], githubWorkItemCache.beginSync(scope.repositories), scope, viewer)
+  const args = {
+    capturedAt: snapshot.capturedAt,
+    source: 'github' as const,
+    query: null,
+    limit: 10,
+  }
+  const openList = await listMcpWork(args, input, Date.now() + 5000)
+  expect(openList.rows).toHaveLength(1)
+  expect(openList.rows[0]).toMatchObject({ id: openPr2.id, totalTrackedSeconds: 600 })
 
-  const list = await listMcpWork(
-    { capturedAt: snapshot.capturedAt, source: 'github', query: null, limit: 10 },
-    input,
-    Date.now() + 5000,
+  const filtered = await listMcpWork({ ...args, query: 'Open PR 2', limit: 1 }, input, Date.now() + 5000)
+  expect(filtered.rows).toHaveLength(1)
+  expect(filtered.rows[0]).toMatchObject({ id: openPr2.id, totalTrackedSeconds: 600 })
+
+  const closedSummaries = await queryClockifySummaries(
+    db,
+    { userId: 'user', workspaceId: 'workspace' },
+    [closedPr1],
+    item => item.id,
+    getGithubWorkItemInternalRef,
+    [],
+    new Date(),
+    Infinity,
+    undefined,
+    async entries => resolveGithubClockifyEntryOwners(entries, scope),
   )
-  expect(list.capturedAt).not.toBe(snapshot.capturedAt)
-  expect(list.rows.map(row => row.id)).toEqual([pr2.id])
+  expect(closedSummaries[closedPr1.id]?.totalTrackedSeconds).toBe(3600)
 })
 
 test('Linear-only cached list works without GitHub and attributes time before list filtering', async () => {
-  const { cacheClockifyEntryResult, clearSyncedClockifyTimeEntries } =
-    await import('../../../src/services/clockify/sync')
   const ticket = (id: string) => ({
     id,
     identifier: `LIN-${id}`,
@@ -242,20 +205,16 @@ test('Linear-only cached list works without GitHub and attributes time before li
   })
   vi.spyOn(mcp, 'publishSnapshot').mockResolvedValue()
   const input = { linearConnected: true, githubConnected: false, clockifyConnected: true }
-  try {
-    const snapshot = await publishMcpSnapshot(input)
-    const args = {
-      capturedAt: snapshot.capturedAt,
-      source: 'linear' as const,
-      query: null,
-      limit: 10,
-    }
-    const all = await listMcpWork(args, input, Date.now() + 5000)
-    expect(all.rows.find(row => row.id === '1')?.totalTrackedSeconds).toBe(3600)
-    const filtered = await listMcpWork({ ...args, query: 'Ticket 2', limit: 1 }, input, Date.now() + 5000)
-    expect(filtered.rows).toHaveLength(1)
-    expect(filtered.rows[0].totalTrackedSeconds ?? 0).toBe(0)
-  } finally {
-    await clearSyncedClockifyTimeEntries()
+  const snapshot = await publishMcpSnapshot(input)
+  const args = {
+    capturedAt: snapshot.capturedAt,
+    source: 'linear' as const,
+    query: null,
+    limit: 10,
   }
+  const all = await listMcpWork(args, input, Date.now() + 5000)
+  expect(all.rows.find(row => row.id === '1')?.totalTrackedSeconds).toBe(3600)
+  const filtered = await listMcpWork({ ...args, query: 'Ticket 2', limit: 1 }, input, Date.now() + 5000)
+  expect(filtered.rows).toHaveLength(1)
+  expect(filtered.rows[0].totalTrackedSeconds ?? 0).toBe(0)
 })

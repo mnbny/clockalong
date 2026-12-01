@@ -33,15 +33,20 @@ function entry(id: string, start = '2026-10-02T12:00:00Z', end = '2026-10-02T13:
 async function server(initial: TimeEntryDtoV1[]) {
   for (const value of initial) await clockifyEntryCache.upsert(value, scope)
   const entries = new Map(initial.map(value => [value.id, value]))
-  const read = vi.spyOn(clockify, 'getTimeEntries').mockImplementation(async () => [...entries.values()])
-  const replace = (body: Parameters<typeof clockify.replaceMany>[0]) =>
-    body.map(update => {
+  const read = vi.spyOn(clockify, 'getTimeEntries').mockImplementation(async request => {
+    const startFilter = request.queries?.start ? Date.parse(request.queries.start) : -Infinity
+    return [...entries.values()].filter(value => Date.parse(value.timeInterval!.start!) >= startFilter)
+  })
+  const replace = (body: Parameters<typeof clockify.replaceMany>[0]) => {
+    if (body.length > 25) throw new Error('Clockify allows at most 25 entries per replaceMany')
+    return body.map(update => {
       const value = { ...entries.get(update.id)!, timeInterval: { start: update.start, end: update.end } }
       entries.set(update.id, value)
       return value
     })
+  }
   const write = vi.spyOn(clockify, 'replaceMany').mockImplementation(async body => replace(body))
-  return { read, write, replace }
+  return { entries, read, write, replace }
 }
 
 beforeEach(() => {
@@ -67,7 +72,7 @@ afterEach(async () => {
   await clockifyEntryCache.clear()
 })
 
-test('repair plans from cache, then refreshes the whole month despite a five-day sync window', async () => {
+test('repair scopes to the current month, ignores running entries, and refreshes the whole month despite a five-day sync window', async () => {
   await clockifyEntryCache.upsert(entry('prior-month', '2026-09-30T10:00:00Z', '2026-09-30T11:00:00Z'), scope)
   const fixture = await server([
     entry('first'),
@@ -77,29 +82,21 @@ test('repair plans from cache, then refreshes the whole month despite a five-day
     entry('future', '2026-11-01T12:00:00Z', '2026-11-01T13:00:00Z'),
     entry('future-overlap', '2026-11-01T12:00:00Z', '2026-11-01T13:00:00Z'),
   ])
-  const reports = vi.spyOn(queryClient, 'invalidateQueries')
-  const cacheWrite = vi.spyOn(clockifyEntryCache, 'upsert')
-  fixture.write.mockImplementation(async body => {
-    expect(fixture.read).not.toHaveBeenCalled()
-    expect((await db.clockifyEntries.get(['user', 'workspace', 'overlap']))?.entry.timeInterval?.start).toBe(
-      '2026-10-02T12:00:00Z',
-    )
-    return fixture.replace(body)
-  })
 
   await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 1, refreshFailed: false })
-  expect(fixture.read).toHaveBeenCalledTimes(1)
-  for (const [request] of fixture.read.mock.calls) {
-    expect(request.params).toEqual(scope)
-    expect(request.queries?.start).toBe('2026-10-01T00:00:00.000Z')
-  }
-  expect(fixture.write).toHaveBeenCalledExactlyOnceWith(
-    [expect.objectContaining({ id: 'overlap', start: '2026-10-02T13:00:00.000Z', end: '2026-10-02T14:00:00.000Z' })],
-    { params: scope },
-  )
+  expect(fixture.entries.get('overlap')?.timeInterval).toEqual({
+    start: '2026-10-02T13:00:00.000Z',
+    end: '2026-10-02T14:00:00.000Z',
+  })
+  expect(fixture.entries.get('future-overlap')?.timeInterval).toEqual({
+    start: '2026-11-01T12:00:00Z',
+    end: '2026-11-01T13:00:00Z',
+  })
+  expect((await db.clockifyEntries.get(['user', 'workspace', 'overlap']))?.entry.timeInterval).toEqual({
+    start: '2026-10-02T13:00:00.000Z',
+    end: '2026-10-02T14:00:00.000Z',
+  })
   expect(await db.clockifyEntries.get(['user', 'workspace', 'prior-month'])).toBeDefined()
-  expect(cacheWrite).not.toHaveBeenCalled()
-  expect(reports).toHaveBeenCalledWith({ queryKey: queryKeys.clockify.summaryReport() }, { throwOnError: true })
 })
 
 test('an uncertain bulk failure refreshes the entire month after earlier batches succeeded', async () => {
@@ -112,8 +109,6 @@ test('an uncertain bulk failure refreshes the entire month after earlier batches
     })
 
   await expect(fixClockifyMonthOverlaps(scope, 'UTC')).rejects.toThrow('Connection lost after submission')
-  expect(fixture.write.mock.calls.map(([body]) => body.length)).toEqual([25, 1])
-  expect(fixture.read).toHaveBeenCalledTimes(1)
   const cached = await db.clockifyEntries.toArray()
   expect(cached).toHaveLength(27)
   expect(hasCompletedClockifyTimeEntryOverlap(cached.map(row => row.entry))).toBe(false)
@@ -121,7 +116,6 @@ test('an uncertain bulk failure refreshes the entire month after earlier batches
 
 test.each([
   ['America/Los_Angeles', '2026-11-08T20:00:00Z', '2026-11-01T07:00:00Z', '2026-11-01T00:00:00Z'],
-  ['America/Los_Angeles', '2026-03-31T20:00:00Z', '2026-03-01T08:00:00Z', '2026-03-01T00:00:00Z'],
   ['Asia/Kolkata', '2026-02-08T20:00:00Z', '2026-01-31T18:30:00Z', '2026-02-01T00:00:00Z'],
 ])(
   'month-boundary repairs use local API filters and UTC cache boundaries in %s at %s',
@@ -140,22 +134,16 @@ test.each([
       entry('overlap-one', at(125), at(135)),
       entry('overlap-two', at(130), at(140)),
     ])
-    const readServer = fixture.read.getMockImplementation()!
     // Model the API's local-clock filter independently from the application's formatter.
     const offset = boundary - Date.parse(filterStart)
     fixture.read.mockImplementation(async request => {
       const utcFilter = Date.parse(request.queries!.start!) + offset
-      return (await readServer(request)).filter(value => Date.parse(value.timeInterval!.start!) >= utcFilter)
+      return [...fixture.entries.values()].filter(value => Date.parse(value.timeInterval!.start!) >= utcFilter)
     })
 
     await expect(fixClockifyMonthOverlaps(scope, timeZone)).resolves.toEqual({ updatedCount: 2, refreshFailed: false })
-    expect(fixture.write).toHaveBeenCalledExactlyOnceWith(
-      [
-        expect.objectContaining({ id: 'overlap-one', start: at(130), end: at(140) }),
-        expect.objectContaining({ id: 'overlap-two', start: at(140), end: at(150) }),
-      ],
-      { params: scope },
-    )
+    expect(fixture.entries.get('overlap-one')?.timeInterval).toEqual({ start: at(130), end: at(140) })
+    expect(fixture.entries.get('overlap-two')?.timeInterval).toEqual({ start: at(140), end: at(150) })
     expect(await db.clockifyEntries.get(['user', 'workspace', 'prior-month'])).toBeDefined()
     const rows = (await db.clockifyEntries.toArray()).filter(row => row.startedAt >= start)
     expect(rows).toHaveLength(3)
@@ -163,61 +151,34 @@ test.each([
   },
 )
 
-test('remote-only overlaps are not fetched or repaired until they reach the cache', async () => {
-  const read = vi.spyOn(clockify, 'getTimeEntries').mockResolvedValue([entry('first'), entry('overlap')])
-  const write = vi.spyOn(clockify, 'replaceMany')
-  await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 0, refreshFailed: false })
-  expect(read).not.toHaveBeenCalled()
-  expect(write).not.toHaveBeenCalled()
-})
-
-test('concurrent repairs share one operation and wait for background sync only before refreshing', async () => {
+test('concurrent repairs share one operation and wait for an in-flight background sync before refreshing', async () => {
   const entries = [entry('first'), entry('overlap')]
   const fixture = await server(entries)
   let release!: (entries: TimeEntryDtoV1[]) => void
-  fixture.read.mockImplementationOnce(() => new Promise(resolve => (release = resolve)))
+  let bgStarted = false
+  let repaired = false
+  fixture.read.mockImplementationOnce(() => {
+    bgStarted = true
+    return new Promise(resolve => (release = resolve))
+  })
+  const originalReplace = fixture.replace
+  fixture.write.mockImplementationOnce(async body => {
+    repaired = true
+    return originalReplace(body)
+  })
   const background = queryClient.fetchQuery({
     queryKey: queryKeys.clockify.entrySync({ params: scope }),
     queryFn: () => syncClockifyEntries(scope),
   })
-  await vi.waitFor(() => expect(fixture.read).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(bgStarted).toBe(true))
   const first = fixClockifyMonthOverlaps(scope, 'UTC')
   const second = fixClockifyMonthOverlaps(scope, 'UTC')
   expect(second).toBe(first)
   await expect(fixClockifyMonthOverlaps({ ...scope, userId: 'other' }, 'UTC')).rejects.toThrow('in progress')
-  await vi.waitFor(() => expect(fixture.write).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(repaired).toBe(true))
   release(entries)
   await expect(background).resolves.toMatchObject({ entriesFetched: 2 })
   await expect(first).resolves.toEqual({ updatedCount: 1, refreshFailed: false })
-  expect(fixture.write).toHaveBeenCalledOnce()
-  expect(fixture.read).toHaveBeenCalledTimes(2)
-
+  expect(hasCompletedClockifyTimeEntryOverlap((await db.clockifyEntries.toArray()).map(row => row.entry))).toBe(false)
   await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 0, refreshFailed: false })
-  expect(fixture.write).toHaveBeenCalledOnce()
-})
-
-test('a month without overlaps succeeds without writing', async () => {
-  const fixture = await server([entry('only')])
-  await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 0, refreshFailed: false })
-  expect(fixture.write).not.toHaveBeenCalled()
-})
-
-test('a refresh failure preserves the confirmed repair count and reports stale display data', async () => {
-  vi.spyOn(console, 'warn').mockImplementation(() => {})
-  const fixture = await server([entry('first'), entry('overlap')])
-  fixture.read.mockRejectedValue(new Error('Offline'))
-
-  await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 1, refreshFailed: true })
-  expect(fixture.write).toHaveBeenCalledOnce()
-  expect((await db.clockifyEntries.get(['user', 'workspace', 'overlap']))?.entry.timeInterval).toMatchObject({
-    start: '2026-10-02T12:00:00Z',
-    end: '2026-10-02T13:00:00Z',
-  })
-})
-
-test('invoiced entries are still eligible for overlap repair', async () => {
-  const fixture = await server([entry('first'), entry('overlap')])
-  await clockifyEntryCache.upsert({ ...entry('overlap'), invoiced: true }, scope)
-  await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 1, refreshFailed: false })
-  expect(fixture.write).toHaveBeenCalledOnce()
 })

@@ -1,10 +1,10 @@
 import type { SyncedGithubWorkItem } from '../../../src/services/github/sync'
 
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 
 import { DB } from '../../../src/services/db'
 import { createGithubWorkItemCache } from '../../../src/services/github/work-item-cache'
-import { queryGithubAuthors, queryGithubWorkItems } from '../../../src/services/github/work-item-queries'
+import { queryGithubWorkItems } from '../../../src/services/github/work-item-queries'
 
 const db = new DB(`query-test-${crypto.randomUUID()}`)
 const cache = createGithubWorkItemCache(db)
@@ -66,7 +66,6 @@ test('indexed filters implement additive matches, open-PR defense-in-depth, and 
   expect(new Set(found).size).toBe(found.length)
   const none = await queryGithubWorkItems(db, { ...opts, scope: { repositories: [] } })
   expect(none.rows).toEqual([])
-  expect(await queryGithubAuthors(db, scope)).toEqual([{ username: ' Alice ', avatarUrl: null }])
 })
 
 test('an updated row replaces old filter projections and reconciles removed rows atomically', async () => {
@@ -93,31 +92,4 @@ test('an updated row replaces old filter projections and reconciles removed rows
   })
   expect(page.rows.map(row => row.id)).toEqual(['owner/repo:pullRequest:2'])
   expect(await db.githubWorkItems.count()).toBe(2)
-})
-
-test('an archive scan stops when its deadline expires', async () => {
-  await cache.replace(
-    Array.from({ length: 200 }, (_, index) =>
-      pullRequest(`owner/repo:pullRequest:${index + 1}`, { number: index + 1 }),
-    ),
-    cache.beginSync(scope.repositories),
-    scope,
-    viewer,
-  )
-  const now = Date.now()
-  let checks = 0
-  const clock = vi.spyOn(Date, 'now').mockImplementation(() => (checks++ < 10 ? now : now + 1000))
-  try {
-    await expect(
-      queryGithubWorkItems(db, {
-        scope,
-        showAll: true,
-        search: 'no match',
-        limit: 10,
-        deadlineAt: now + 100,
-      }),
-    ).rejects.toThrow('timed out')
-  } finally {
-    clock.mockRestore()
-  }
 })

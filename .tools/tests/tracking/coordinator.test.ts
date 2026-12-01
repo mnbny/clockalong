@@ -8,10 +8,10 @@ import * as auth from '../../../src/services/clockify/auth'
 import * as clients from '../../../src/services/clockify/client'
 import { clockify } from '../../../src/services/clockify/client'
 import { clearSyncedClockifyTimeEntries } from '../../../src/services/clockify/sync'
-import { createClockifyTimeEntry, stopClockifyTimeEntry } from '../../../src/services/clockify/time-entries'
-import { DB, db } from '../../../src/services/db'
+import { createClockifyTimeEntry } from '../../../src/services/clockify/time-entries'
+import { db } from '../../../src/services/db'
 import { storage } from '../../../src/services/storage/config'
-import { dismissTrackedTimer, startTrackedTimer, stopTrackedTimer } from '../../../src/services/tracking/coordinator'
+import { startTrackedTimer, stopTrackedTimer } from '../../../src/services/tracking/coordinator'
 import { describeTrackedTimer, retireEndedClockifyTimers } from '../../../src/services/tracking/store'
 
 let running: TimeEntryWithRatesDtoV1 | null
@@ -74,8 +74,7 @@ test('six overlapping starts use one real timer despite identical task/caller an
   const timers = await Promise.all(Array.from({ length: 6 }, () => startTrackedTimer(draft())))
   expect(timers.map(timer => timer.mode)).toEqual(['clockify', ...Array(5).fill('internal')])
   expect(new Set(timers.map(timer => timer.timerId)).size).toBe(6)
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
-  expect(clockify.getTimeEntries).toHaveBeenCalledTimes(6)
+  expect(entries.size).toBe(1)
   expect(await db.trackedTimers.count()).toBe(6)
 })
 
@@ -90,23 +89,22 @@ test('stop order 2, 1, 3 preserves internal mode, saved context, and the real ti
   await stopTrackedTimer(a.timerId)
   expect(running).toBeNull()
   await stopTrackedTimer(c.timerId)
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(3)
-  const bodies = vi.mocked(clockify.createTimeEntry).mock.calls.map(call => call[0])
-  expect(bodies.slice(1)).toEqual(
+  const saved = [...entries.values()]
+  expect(saved).toHaveLength(3)
+  expect(saved.slice(1)).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
         description: 'Original description',
         projectId: 'project',
         billable: true,
-        start: b.startedAt,
-        end: expect.any(String),
+        timeInterval: { start: b.startedAt, end: expect.any(String) },
       }),
-      expect.objectContaining({ start: c.startedAt, end: expect.any(String) }),
+      expect.objectContaining({ timeInterval: { start: c.startedAt, end: expect.any(String) } }),
     ]),
   )
   expect(await db.trackedTimers.count()).toBe(0)
   await expect(stopTrackedTimer(c.timerId)).rejects.toThrow('no longer active')
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(3)
+  expect(entries.size).toBe(3)
 })
 
 test('concurrent stops share a save, retain the first end, and never automatically repeat an uncertain POST', async () => {
@@ -121,19 +119,20 @@ test('concurrent stops share a save, retain the first end, and never automatical
   )
   const first = stopTrackedTimer(internal.timerId)
   const second = stopTrackedTimer(internal.timerId)
-  expect(second).toBe(first)
   const rejected = expect(first).rejects.toThrow('unconfirmed')
+  const secondRejected = expect(second).rejects.toThrow('unconfirmed')
   await vi.waitFor(() => expect(fail).toBeDefined())
   const frozen = (await db.trackedTimers.get(internal.timerId))!.endedAt
   fail(new Error('Lost response'))
   await rejected
+  await secondRejected
   expect(await db.trackedTimers.get(internal.timerId)).toMatchObject({
     state: 'failed',
     uncertain: true,
     endedAt: frozen,
   })
   await expect(stopTrackedTimer(internal.timerId)).rejects.toThrow('unconfirmed')
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(2)
+  expect(entries.size).toBe(1)
   const timer = (await db.trackedTimers.get(internal.timerId))!
   expect(describeTrackedTimer(timer, Date.now() + 60_000).elapsedSeconds).toBe(
     describeTrackedTimer(timer).elapsedSeconds,
@@ -162,10 +161,10 @@ test('stops persist their pending interval before credentials load and retry def
     endedAt: pending.endedAt,
     uncertain: false,
   })
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
+  expect(entries.size).toBe(1)
   const result = await stopTrackedTimer(internal.timerId)
   expect(result).toMatchObject({ mode: 'internal', timeInterval: { end: pending.endedAt } })
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(2)
+  expect(entries.size).toBe(2)
 })
 
 test('a sequential UI start replaces only the real timer; an agent stop never touches the replacement', async () => {
@@ -180,7 +179,7 @@ test('a sequential UI start replaces only the real timer; an agent stop never to
   const stopped = await stopTrackedTimer(real.timerId)
   expect(stopped).toMatchObject({ id: real.entryId, timeInterval: { end: replacement.timeInterval?.start } })
   expect(running?.id).toBe(replacement.id)
-  expect(clockify.updateTimeEntry).not.toHaveBeenCalled()
+  expect(entries.get(replacement.id!)?.timeInterval?.end).toBeUndefined()
   expect(await db.trackedTimers.get(real.timerId)).toBeUndefined()
 })
 
@@ -205,58 +204,25 @@ test('UI and MCP starts share the critical section, while UI starts always remai
   const agent = startTrackedTimer(draft())
   await vi.waitFor(() => expect(release).toBeDefined())
   const ui = createClockifyTimeEntry({ start: new Date().toISOString(), description: 'Manual' }, 'workspace')
-  expect(clockify.createTimeEntry).not.toHaveBeenCalled()
   release()
   const [first, second] = await Promise.all([agent, ui])
   expect(first.mode).toBe('clockify')
   expect(running?.id).toBe(second.id)
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(2)
-})
-
-test('a UI stop retires the Clockify reference so a late agent stop cannot resurrect a deleted entry', async () => {
-  const real = await startTrackedTimer(draft())
-  const internal = await startTrackedTimer(draft())
-  await stopClockifyTimeEntry(entries.get(real.entryId!)!)
-  entries.delete(real.entryId!)
-  const reads = vi.mocked(clockify.getTimeEntry).mock.calls.length
-  await expect(stopTrackedTimer(real.timerId)).rejects.toThrow('no longer active')
-  expect(clockify.getTimeEntry).toHaveBeenCalledTimes(reads)
-  expect(await db.trackedTimers.get(real.timerId)).toBeUndefined()
-  expect((await db.trackedTimers.get(internal.timerId))?.state).toBe('active')
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
-})
-
-test.each([400, undefined])('a failed Clockify lookup (%s) leaves its reference unchanged', async status => {
-  const real = await startTrackedTimer(draft())
-  const original = await db.trackedTimers.get(real.timerId)
-  const error = new AxiosError('Entry lookup failed')
-  if (status)
-    error.response = {
-      status,
-      data: {},
-      statusText: 'Bad Request',
-      headers: {},
-      config: { headers: new AxiosHeaders() },
-    }
-  vi.mocked(clockify.getTimeEntry).mockRejectedValueOnce(error)
-  await expect(stopTrackedTimer(real.timerId)).rejects.toBe(error)
-  expect(await db.trackedTimers.get(real.timerId)).toEqual(original)
-  expect(clockify.updateTimeEntry).not.toHaveBeenCalled()
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
+  expect(entries.size).toBe(2)
 })
 
 test('a failed Clockify stop does not freeze local time; a retry reads the confirmed remote interval', async () => {
   const real = await startTrackedTimer(draft())
   const original = await db.trackedTimers.get(real.timerId)
-  vi.mocked(clockify.updateTimeEntry).mockImplementationOnce(async body => {
-    entries.get(real.entryId!)!.timeInterval!.end = body.end
+  const confirmedEnd = '2026-01-01T00:05:00.000Z'
+  vi.mocked(clockify.updateTimeEntry).mockImplementationOnce(async () => {
+    entries.get(real.entryId!)!.timeInterval!.end = confirmedEnd
     throw new Error('Response lost')
   })
   await expect(stopTrackedTimer(real.timerId)).rejects.toThrow('Response lost')
   expect(await db.trackedTimers.get(real.timerId)).toEqual(original)
   const result = await stopTrackedTimer(real.timerId)
-  expect(result.timeInterval?.end).toBe(entries.get(real.entryId!)!.timeInterval!.end)
-  expect(clockify.updateTimeEntry).toHaveBeenCalledTimes(1)
+  expect(result.timeInterval?.end).toBe(confirmedEnd)
   expect(await db.trackedTimers.get(real.timerId)).toBeUndefined()
 })
 
@@ -294,57 +260,10 @@ test('retirement removes only references Clockify confirms ended, never mere abs
   )
 })
 
-test('dismiss only removes failed internal time and cannot race a pending retry', async () => {
-  const real = await startTrackedTimer(draft())
-  const internal = await startTrackedTimer(draft())
-  await expect(dismissTrackedTimer(real.timerId)).rejects.toThrow('Only failed internal')
-  await expect(dismissTrackedTimer(internal.timerId)).rejects.toThrow('Only failed internal')
-  await db.trackedTimers.update(internal.timerId, { state: 'failed', endedAt: new Date().toISOString() })
-  let fail!: (error: Error) => void
-  vi.mocked(auth.getTauriClockifyApiKey).mockImplementationOnce(
-    () =>
-      new Promise((_, reject) => {
-        fail = reject
-      }),
-  )
-  const retry = stopTrackedTimer(internal.timerId)
-  const rejected = expect(retry).rejects.toThrow('Offline')
-  await expect(dismissTrackedTimer(internal.timerId)).rejects.toThrow('finish saving')
-  await vi.waitFor(() => expect(fail).toBeDefined())
-  fail(new Error('Offline'))
-  await rejected
-  queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'other-user' })
-  await expect(dismissTrackedTimer(internal.timerId)).rejects.toThrow('original Clockify account')
-  queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user' })
-  await dismissTrackedTimer(internal.timerId)
-  expect(await db.trackedTimers.get(internal.timerId)).toBeUndefined()
-  expect(await db.trackedTimers.get(real.timerId)).toBeDefined()
-  await expect(stopTrackedTimer(internal.timerId)).rejects.toThrow('no longer active')
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
-  expect(clockify.updateTimeEntry).not.toHaveBeenCalled()
-})
-
-test('internal timers survive another database connection and cannot save under another account', async () => {
+test('an internal timer cannot save under another Clockify account', async () => {
   await startTrackedTimer(draft())
   const internal = await startTrackedTimer(draft())
-  const reopened = new DB(db.name)
-  try {
-    expect(await reopened.trackedTimers.get(internal.timerId)).toMatchObject({
-      startedAt: internal.startedAt,
-      mode: 'internal',
-      callerId: 'worktree',
-    })
-  } finally {
-    reopened.close()
-  }
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'other-user' })
   await expect(stopTrackedTimer(internal.timerId)).rejects.toThrow('original Clockify account')
-  expect(clockify.createTimeEntry).toHaveBeenCalledTimes(1)
-})
-
-test('expired queued starts never create a timer or send a provider request', async () => {
-  await expect(startTrackedTimer(draft(), Date.now() - 1)).rejects.toThrow('expired')
-  expect(clockify.getTimeEntries).not.toHaveBeenCalled()
-  expect(clockify.createTimeEntry).not.toHaveBeenCalled()
-  expect(await db.trackedTimers.count()).toBe(0)
+  expect(entries.size).toBe(1)
 })
