@@ -6,21 +6,23 @@ The frontend uses the official Linear TypeScript SDK, including focused GraphQL 
 
 ## Sync scope
 
-Sync fetches assigned issues across workflow states for a verified viewer. Settings control the fetch limit, created-date or updated-date ordering, and background interval. These settings control incoming data, not the size or order of the displayed list.
+Sync fetches every open issue assigned to a verified viewer. Open issues have the triage, backlog, unstarted, or started workflow type. Sync reads all result pages. A setting controls only the background interval.
 
-A complete valid fetch stores its results together. Older rows outside the fetch limit remain as last-known data and may no longer be assigned. Empty responses retain those rows. Failed, partial, or mixed-viewer responses cannot replace the cache.
+A complete valid fetch replaces the saved issues for its viewer. Sync removes each saved issue that the fetch does not return, such as a reassigned or closed issue. An empty response removes all saved issues for the viewer. Failed, partial, or mixed-viewer responses do not change the cache.
 
 A session must verify its viewer before displaying saved issues. An established viewer remains available after a transient fetch failure. A fresh offline launch cannot establish that identity from the cache alone.
 
 ## Dashboard
 
-The widget shows all saved issues matching its filters in one sorted list, without pagination. By default, it hides completed, canceled, duplicate, and unknown workflow types. Show all includes them without changing synchronization.
+The widget shows all saved open issues in one sorted list, without pagination.
 
-Relevance sorting puts the running issue first, then recently tracked open issues, followed by other active work and terminal issues. Recent tracking uses Clockify activity within seven days. Terminal issues receive no recency boost.
+Show Closed replaces the list with the viewer's closed assigned issues. Closed issues load directly from Linear in pages, and the app does not save them. They appear in order of most recent update, and the sort selection does not apply. Closed issues are not billable, so closed rows show Clockify tracked time and value but offer no timer or completed-time controls.
+
+Relevance sorting puts the running issue first, then recently tracked issues, followed by other open work. Recent tracking uses Clockify activity within seven days.
 
 Other sorting choices use status, created date, updated date, or title. Workflow type and position preserve meaningful status ordering. Status badges use Linear's color with a contrasting foreground.
 
-Rows combine issue context with Clockify tracked time and value. Users can start or stop a timer, add completed time, or open the issue in Linear.
+Rows combine issue context with Clockify tracked time and value. On open issues, users can start or stop a timer, add completed time, or open the issue in Linear.
 
 ## Entry descriptions
 

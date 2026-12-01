@@ -16,7 +16,7 @@ The root shell owns window layout, the header, ordinary toasts, Telegram notific
 
 ## Data flow
 
-Background sync writes compact Clockify, Linear, and GitHub records to Dexie. Widgets read that database instead of fetching broad provider lists. Local queries retain results during display changes but clear them when their account or data scope changes.
+Background sync writes compact Clockify, Linear, and GitHub records to Dexie. Widgets read that database instead of fetching broad provider lists. Only the Linear closed-issue view loads its rows directly from Linear, one page at a time. Local queries retain results during display changes but clear them when their account or data scope changes.
 
 The header and MCP share one full tracking sync. Concurrent callers share the operation. It refreshes enabled work sources, Clockify entries, the running timer, and reports. Failures and offline pauses remain explicit errors. Telegram uses separate scoped operations.
 
@@ -38,7 +38,7 @@ Import directly from source modules. Keep simple logic near its use; extract hel
 
 Use boolean conditions for JSX branches that otherwise render nothing. Keep ternaries when both branches render content.
 
-Local development flags have a shared owner and require a development build. Generated route and API code are maintained through their generators.
+Frontend development-only behavior uses one shared check for development builds. Generated route and API code are maintained through their generators.
 
 Validation orders formatting, linting, and type checks through Scripty. Tests run separately: Vitest for frontend behavior and Cargo for Rust. Repository agent instructions own validation timing and test-authoring rules.
 

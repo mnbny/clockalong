@@ -34,7 +34,7 @@ Edits refresh retained content. Deleted messages leave a deletion card until cle
 
 Snooze hides the feed for 15 minutes while collection continues. A saved deadline survives reloads. The root checks expiry and rechecks after focus or visibility changes.
 
-An optional local development flag replays three recent messages on each reload without changing production clear state. Production builds ignore it.
+Development builds replay three recent messages on each reload without changing production clear state. Production builds do not replay messages.
 
 ## Trigger input
 
@@ -55,6 +55,8 @@ Automatic launch attempts run one at a time, with a short pause between attempts
 Pattern evaluation has a deadline and runs outside the UI thread. Paseo owns the resulting workspaces, agents, permissions, and task progress. Clockalong supplies no review instructions or automatic timer actions.
 
 Only new eligible messages after trigger activation can create executions. Discovery messages, edits, existing records, and development replay do not create executions. Recovery can collect eligible messages received while the app was unavailable.
+
+Development builds do not create or launch automatic executions. These builds use the same trigger settings as the installed app, but they keep separate execution records. Manual runs from the sample-message preview remain available in development builds.
 
 Collection saves matching execution requests and notification records together before advancing the checkpoint. Clearing cards and snoozing the feed do not affect triggers. Scope changes and disabled or edited triggers cancel requests that have not started.
 
