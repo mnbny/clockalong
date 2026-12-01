@@ -59,6 +59,7 @@ export function createLinearTicketCache(database: DB) {
   async function replace(id: string, tickets: AssignedIssueNode[], token: number, syncedAt: string) {
     checkViewer(id, token)
     let stored = 0
+    let deleted = 0
     let transaction: Transaction | null = null
     try {
       await database.transaction('rw', database.linearTickets, database.linearCacheMeta, async () => {
@@ -82,7 +83,17 @@ export function createLinearTicketCache(database: DB) {
             updatedAtMs: dateKey(ticket.updatedAt),
           })),
         )
+        const fetchedIds = new Set(unique.map(ticket => ticket.id))
+        const existingKeys = await database.linearTickets
+          .where('[viewerId+id]')
+          .between([id, Dexie.minKey], [id, Dexie.maxKey])
+          .primaryKeys()
+        const staleKeys = existingKeys.filter(([, ticketId]) => !fetchedIds.has(ticketId))
+        if (staleKeys.length) {
+          await database.linearTickets.bulkDelete(staleKeys)
+        }
         stored = unique.length
+        deleted = staleKeys.length
         await database.linearCacheMeta.put({ key: 'state', sequence, revision: (previous?.revision ?? 0) + 1 })
         requireCurrent(token)
       })
@@ -92,7 +103,7 @@ export function createLinearTicketCache(database: DB) {
     requireCurrent(token)
     viewerId = id
     notify()
-    return stored
+    return { deleted, stored }
   }
 
   async function clear() {

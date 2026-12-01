@@ -1,5 +1,3 @@
-import type { LinearTicketSyncOrderByOption } from '../services/linear/ticket-settings'
-
 import { QueryClient } from '@tanstack/react-query'
 
 export type QueryKeySegments<T> = {
@@ -7,9 +5,8 @@ export type QueryKeySegments<T> = {
   other?: unknown[]
 }
 
-type LinearTicketSyncQueryParams = {
-  orderBy: LinearTicketSyncOrderByOption
-  syncLimit: number
+type LinearClosedTicketsQueryParams = {
+  viewerId: string
 }
 
 type ClockifyProjectsQueryParams = {
@@ -85,8 +82,9 @@ export const queryKeys = {
   },
   linear: {
     all: ['linear'] as const,
-    ticketSync: (keys?: QueryKeySegments<LinearTicketSyncQueryParams>) =>
-      ['linear', 'ticket-sync', ...spreadQueryKeySegments(keys)] as const,
+    closedTickets: (keys?: QueryKeySegments<LinearClosedTicketsQueryParams>) =>
+      ['linear', 'closed-tickets', ...spreadQueryKeySegments(keys)] as const,
+    ticketSync: ['linear', 'ticket-sync'] as const,
   },
   github: {
     all: ['github'] as const,

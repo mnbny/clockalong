@@ -13,16 +13,12 @@ import {
 } from '../services/clockify/description-template'
 import { withLinearSessionChange } from '../services/linear/sync'
 import {
-  defaultLinearTicketSyncLimit,
   getLinearTicketSortOrderLabel,
   getLinearTicketSyncIntervalLabel,
-  getLinearTicketSyncOrderByLabel,
   type LinearTicketSortOrderOption,
   linearTicketSortOrderOptions,
   type LinearTicketSyncIntervalOption,
   linearTicketSyncIntervalOptions,
-  type LinearTicketSyncOrderByOption,
-  linearTicketSyncOrderByOptions,
 } from '../services/linear/ticket-settings'
 import { useStorage } from '../services/storage/useStorage'
 import { auth } from '../services/tauri/auth-client'
@@ -73,9 +69,7 @@ export function LinearSettings() {
 }
 
 function LinearSettingsContent() {
-  const [linearTicketSyncLimit, setLinearTicketSyncLimit] = useStorage('linearTicketSyncLimit')
   const [linearTicketSyncInterval, setLinearTicketSyncInterval] = useStorage('linearTicketSyncInterval')
-  const [linearTicketSyncOrderBy, setLinearTicketSyncOrderBy] = useStorage('linearTicketSyncOrderBy')
   const [linearTicketSortOrder, setLinearTicketSortOrder] = useStorage('linearTicketSortOrder')
   const [clockifyDescriptionTemplate, setClockifyDescriptionTemplate, resetClockifyDescriptionTemplate] =
     useStorage('clockifyDescriptionTemplate')
@@ -87,24 +81,6 @@ function LinearSettingsContent() {
 
   return (
     <SettingsSection title="Linear">
-      <SettingsRow label="Sync: Limit" description="Number of assigned Linear issues to sync.">
-        <label className="input input-primary w-full max-w-56">
-          <input
-            aria-label="Ticket sync limit"
-            className="min-w-0 grow text-sm"
-            min={1}
-            step={1}
-            type="number"
-            value={linearTicketSyncLimit}
-            onChange={event =>
-              void setLinearTicketSyncLimit(
-                normalizePositiveInteger(event.currentTarget.value, defaultLinearTicketSyncLimit),
-              )
-            }
-          />
-        </label>
-      </SettingsRow>
-
       <SettingsRow label="Sync: Interval" description="How often Linear issues refresh.">
         <select
           aria-label="Ticket sync interval"
@@ -116,22 +92,6 @@ function LinearSettingsContent() {
           {linearTicketSyncIntervalOptions.map(option => (
             <option key={option} value={option}>
               {getLinearTicketSyncIntervalLabel(option)}
-            </option>
-          ))}
-        </select>
-      </SettingsRow>
-
-      <SettingsRow label="Sync: Sort" description="Linear field used for sync order.">
-        <select
-          aria-label="Ticket sync sort"
-          className="select select-primary w-full max-w-56"
-          value={linearTicketSyncOrderBy}
-          onChange={event =>
-            void setLinearTicketSyncOrderBy(event.currentTarget.value as LinearTicketSyncOrderByOption)
-          }>
-          {linearTicketSyncOrderByOptions.map(option => (
-            <option key={option} value={option}>
-              {getLinearTicketSyncOrderByLabel(option)}
             </option>
           ))}
         </select>
@@ -164,16 +124,6 @@ function LinearSettingsContent() {
       </SettingsRow>
     </SettingsSection>
   )
-}
-
-function normalizePositiveInteger(value: string, fallback: number) {
-  const parsedValue = Number(value)
-
-  if (!Number.isFinite(parsedValue)) {
-    return fallback
-  }
-
-  return Math.max(1, Math.floor(parsedValue))
 }
 
 type ClockifyDescriptionTemplateEditorProps = {

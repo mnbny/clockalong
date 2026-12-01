@@ -30,7 +30,7 @@ test('full sync refreshes every enabled provider and Clockify read, including ma
     queryKeys.clockify.entrySync({ params: { userId: 'user', workspaceId: 'workspace' } }),
     queryKeys.clockify.runningEntry(),
     ...['today', 'week', 'month'].map(period => queryKeys.clockify.summaryReport({ params: { period } })),
-    queryKeys.linear.ticketSync({ params: { syncLimit: 50 } }),
+    queryKeys.linear.ticketSync,
     queryKeys.github.workItemSync({ params: { repositories: 'owner/repo' } }),
   ]
   keys.forEach(key =>
@@ -88,7 +88,7 @@ test('sync waits for other providers, reports failures, and allows retry', async
     if (fail) throw new Error('Provider unavailable')
     return {}
   })
-  observe(queryKeys.linear.ticketSync(), async () => {
+  observe(queryKeys.linear.ticketSync, async () => {
     await gate
     return {}
   })

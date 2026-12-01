@@ -1,10 +1,28 @@
-import type { LinearTicketSyncOrderByOption } from './ticket-settings'
-import type { Issue, LinearClient, User, WorkflowState } from '@linear/sdk'
+import type { Issue, LinearClient, PaginationOrderBy, User, WorkflowState } from '@linear/sdk'
 
 import { z } from 'zod'
 
 import { auth } from '../tauri/auth-client'
 import { createLinearClient } from './client'
+
+export const linearOpenStateTypes = ['triage', 'backlog', 'unstarted', 'started'] as const
+export const linearOpenIssuesPageSize = 50
+/** Linear's GraphQL API caps `first` at 250 items per request. */
+export const linearClosedIssuesPageSize = 250
+
+export type AssignedIssuesFilter = {
+  state: {
+    type: { in: string[] } | { nin: string[] }
+  }
+}
+
+export const linearOpenIssuesFilter: AssignedIssuesFilter = {
+  state: { type: { in: [...linearOpenStateTypes] } },
+}
+
+export const linearClosedIssuesFilter: AssignedIssuesFilter = {
+  state: { type: { nin: [...linearOpenStateTypes] } },
+}
 
 export type LinearTicketAssignee = Pick<
   User,
@@ -96,15 +114,16 @@ export const AssignedIssuesPageSchema = z.object({
 })
 export type AssignedIssuesVariables = {
   after?: string | null
+  filter: AssignedIssuesFilter
   first: number
-  orderBy: LinearTicketSyncOrderByOption
+  orderBy: PaginationOrderBy
 }
 
 const assignedTicketsQuery = `
-  query DashboardAssignedTickets($first: Int!, $after: String, $orderBy: PaginationOrderBy) {
+  query DashboardAssignedTickets($first: Int!, $after: String, $orderBy: PaginationOrderBy, $filter: IssueFilter) {
     viewer {
       id
-      assignedIssues(first: $first, after: $after, orderBy: $orderBy) {
+      assignedIssues(first: $first, after: $after, orderBy: $orderBy, filter: $filter) {
         nodes {
           id
           identifier
@@ -140,6 +159,7 @@ const assignedTicketsQuery = `
 export async function requestAssignedIssuesPage(variables: AssignedIssuesVariables) {
   linearTicketsLog('assigned fetch page request', {
     afterPresent: Boolean(variables.after),
+    filterScope: 'in' in variables.filter.state.type ? 'open' : 'closed',
     first: variables.first,
     orderBy: variables.orderBy,
   })

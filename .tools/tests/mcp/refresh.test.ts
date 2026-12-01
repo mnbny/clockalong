@@ -82,7 +82,7 @@ test('refresh publishes current provider caches and Clockify reads before comple
     { id: 'project', name: 'Project' },
   ])
   const observer = new QueryObserver(queryClient, {
-    queryKey: queryKeys.linear.ticketSync({ params: { syncLimit: 50 } }),
+    queryKey: queryKeys.linear.ticketSync,
     initialData: { viewerId: null as string | null },
     staleTime: Infinity,
     queryFn: async () => {
@@ -381,7 +381,7 @@ test('a rebuilt mixed capture combines fresh Linear and GitHub totals', async ()
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user', activeWorkspace: 'workspace' })
   queryClient.setQueryData(queryKeys.clockify.workspaces, [{ id: 'workspace' }])
   const observer = new QueryObserver(queryClient, {
-    queryKey: queryKeys.linear.ticketSync(),
+    queryKey: queryKeys.linear.ticketSync,
     initialData: { viewerId: 'viewer' },
     staleTime: Infinity,
     queryFn: async () => ({ viewerId: 'viewer' }),

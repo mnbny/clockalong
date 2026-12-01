@@ -8,7 +8,7 @@ const syncGroups: Array<QueryFilters & { name: string }> = [
   { name: 'Clockify entries', queryKey: queryKeys.clockify.entrySync(), type: 'active' },
   { name: 'Clockify running timer', queryKey: queryKeys.clockify.runningEntry(), type: 'all' },
   { name: 'Clockify summaries', queryKey: queryKeys.clockify.summaryReport(), type: 'all' },
-  { name: 'Linear tickets', queryKey: queryKeys.linear.ticketSync(), type: 'active' },
+  { name: 'Linear tickets', queryKey: queryKeys.linear.ticketSync, type: 'active' },
   { name: 'GitHub work items', queryKey: queryKeys.github.workItemSync(), type: 'active' },
 ]
 

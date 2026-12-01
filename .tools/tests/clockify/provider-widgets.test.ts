@@ -41,7 +41,6 @@ vi.mock('../../../src/services/storage/useStorage', () => ({
       githubSelectedAuthors: [],
       githubSelectedLabels: [],
       githubShowClosedWorkItems: false,
-      linearTicketSyncLimit: 50,
       linearTicketSortOrder: 'custom',
       clockifyBillable: true,
     }

@@ -1,6 +1,10 @@
 import type { LinearTicketSortOrderOption } from './ticket-settings'
 import type { LinearTicket } from './tickets'
 
+import { linearOpenStateTypes } from './tickets'
+
+const linearOpenStateTypeSet = new Set<string>(linearOpenStateTypes)
+
 export type SortLinearTicketsOptions = {
   activeLinearIssueId?: string | null
   sortOrder: LinearTicketSortOrderOption
@@ -101,18 +105,7 @@ function getRelevanceBucket(ticket: LinearTicket, options: SortLinearTicketsOpti
 }
 
 export function isLinearTicketTerminal(ticket: LinearTicket) {
-  switch (ticket.status.type) {
-    case 'started':
-    case 'unstarted':
-    case 'backlog':
-    case 'triage':
-      return false
-    case 'canceled':
-    case 'completed':
-    case 'duplicate':
-    default:
-      return true
-  }
+  return !linearOpenStateTypeSet.has(ticket.status.type)
 }
 
 function isRecentlyTracked(ticket: LinearTicket, now: number) {

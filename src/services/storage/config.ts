@@ -13,12 +13,7 @@ import {
   defaultGithubPullRequestDescriptionTemplateFallback,
 } from '../github/description-template'
 import { defaultGithubWorkItemSyncInterval } from '../github/sync-settings'
-import {
-  defaultLinearTicketSortOrder,
-  defaultLinearTicketSyncInterval,
-  defaultLinearTicketSyncLimit,
-  defaultLinearTicketSyncOrderBy,
-} from '../linear/ticket-settings'
+import { defaultLinearTicketSortOrder, defaultLinearTicketSyncInterval } from '../linear/ticket-settings'
 import { type StorageConfig, StorageService } from './storage'
 
 export const storagePath = 'settings.json'
@@ -208,19 +203,9 @@ const storageConfig = {
     default: false,
     version: 1,
   },
-  linearTicketSyncLimit: {
-    type: 'number',
-    default: defaultLinearTicketSyncLimit,
-    version: 1,
-  },
   linearTicketSyncInterval: {
     type: 'string',
     default: defaultLinearTicketSyncInterval,
-    version: 1,
-  },
-  linearTicketSyncOrderBy: {
-    type: 'string',
-    default: defaultLinearTicketSyncOrderBy,
     version: 1,
   },
   linearTicketSortOrder: {

@@ -56,7 +56,7 @@ test('list searches beyond the output limit, respects scope and combines sources
     scope,
   )
   const observer = new QueryObserver(queryClient, {
-    queryKey: queryKeys.linear.ticketSync(),
+    queryKey: queryKeys.linear.ticketSync,
     initialData: { viewerId: 'viewer' },
     staleTime: Infinity,
     queryFn: async () => ({ viewerId: 'viewer' }),
