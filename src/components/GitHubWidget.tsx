@@ -9,7 +9,7 @@ import {
   IconUserPlus,
   IconX,
 } from '@tabler/icons-react'
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -24,9 +24,14 @@ import { cacheClockifyEntryResult } from '../services/clockify/sync'
 import { getRunningClockifyTimeEntries, MissingClockifyProjectError } from '../services/clockify/time-entries'
 import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
-import { createGithubClient } from '../services/github/client'
 import { getGithubRepositoryLabels } from '../services/github/labels'
-import { type SyncedGithubWorkItem, useGithubSync } from '../services/github/sync'
+import {
+  fetchClosedGithubPullRequestsPage,
+  type GithubClosedPullRequestsPageParam,
+  type SyncedGithubWorkItem,
+  toClosedGithubWorkItem,
+  useGithubSync,
+} from '../services/github/sync'
 import {
   createClockifyTimeEntryForGithubWorkItem,
   formatGithubWorkItemDescription,
@@ -40,12 +45,13 @@ import {
   normalizeGithubLabelName,
   normalizeGithubUsername,
 } from '../services/github/work-item-filters'
-import { type GithubPageCursor, queryGithubAuthors, queryGithubWorkItems } from '../services/github/work-item-queries'
+import { queryGithubAuthors, queryGithubWorkItems } from '../services/github/work-item-queries'
 import {
-  getClockifyEntryGithubWorkItem,
   getGithubWorkItemInternalRef,
   type GithubWorkItemWithTracking,
   mergeGithubWorkItemTimeSummaries,
+  resolveGithubClockifyEntryOwners,
+  resolveGithubWorkItemIdFromDescription,
 } from '../services/github/work-item-summaries'
 import {
   type GithubSelectedAuthor,
@@ -110,7 +116,7 @@ const githubWorkItemColumns: Array<ColumnDef<GithubWorkItemWithTracking>> = [
   },
   {
     accessorKey: 'title',
-    header: 'Item',
+    header: 'Pull request',
     cell: info => (
       <span className="block min-w-0 truncate font-medium" title={info.getValue<string>()}>
         {info.getValue<string>()}
@@ -161,6 +167,7 @@ const githubWorkItemColumns: Array<ColumnDef<GithubWorkItemWithTracking>> = [
   },
 ]
 
+const closedGithubWorkItemColumns = githubWorkItemColumns.filter(column => column.id !== 'trackingAction')
 const githubWorkItemTableCoreRowModel = getCoreRowModel<GithubWorkItemWithTracking>()
 const emptyGithubWorkItems: SyncedGithubWorkItem[] = []
 const emptyClockifySummaries = {}
@@ -181,36 +188,42 @@ function GitHubWidgetContent() {
   const [manualWorkItem, setManualWorkItem] = useState<SyncedGithubWorkItem | null>(null)
   const [clockifyBillable] = useStorage('clockifyBillable')
   const clockifyTimerProject = useClockifyTimerProject()
-  const [githubIssueDescriptionTemplate] = useStorage('githubIssueDescriptionTemplate')
-  const [githubIssueDescriptionTemplateFallback] = useStorage('githubIssueDescriptionTemplateFallback')
   const [githubPullRequestDescriptionTemplate] = useStorage('githubPullRequestDescriptionTemplate')
   const [githubPullRequestDescriptionTemplateFallback] = useStorage('githubPullRequestDescriptionTemplateFallback')
-  const [githubSelectedRepositories] = useStorage('githubSelectedRepositories')
-  const [githubVisibleWorkItemTypes] = useStorage('githubVisibleWorkItemTypes')
+  const [githubSelectedRepositories, , , widgetRepositoriesState] = useStorage('githubSelectedRepositories')
   const [githubSelectedAuthors, setGithubSelectedAuthors] = useStorage('githubSelectedAuthors')
   const [githubSelectedLabels, setGithubSelectedLabels] = useStorage('githubSelectedLabels')
-  const [githubShowClosedWorkItems, setGithubShowClosedWorkItems] = useStorage('githubShowClosedWorkItems')
+  const [githubShowMentionedWorkItems, setGithubShowMentionedWorkItems] = useStorage('githubShowMentionedWorkItems')
   const [showAllGithubWorkItems, setShowAllGithubWorkItems] = useState(false)
-  const [showMentionedGithubWorkItems, setShowMentionedGithubWorkItems] = useState(false)
+  const [showClosedPullRequests, setShowClosedPullRequests] = useState(false)
+  const githubSync = useGithubSync()
   const {
-    queries: { syncQuery },
-  } = useGithubSync()
-  const githubViewerQuery = useQuery({
-    queryKey: queryKeys.github.viewer,
-    queryFn: async () => {
-      const github = await createGithubClient()
-      const response = await github.rest.users.getAuthenticated()
-
-      return response.data
-    },
-    staleTime: 5 * 60_000,
-  })
-  const githubViewerAuthor = githubViewerQuery.data
-    ? {
-        avatarUrl: githubViewerQuery.data.avatar_url,
-        username: githubViewerQuery.data.login,
-      }
-    : null
+    queries: { syncQuery, viewerQuery },
+    repositoriesError: syncRepositoriesError,
+    repositoriesLoaded: syncRepositoriesLoaded = true,
+    syncNow,
+    viewer: githubViewer,
+  } = githubSync
+  const repositoriesLoaded = syncRepositoriesLoaded && (widgetRepositoriesState?.loaded ?? true)
+  const repositoriesError = syncRepositoriesError ?? widgetRepositoriesState?.error ?? null
+  const sortedRepositories = useMemo(
+    () => [...githubSelectedRepositories].sort((left, right) => left.fullName.localeCompare(right.fullName)),
+    [githubSelectedRepositories],
+  )
+  const sortedRepositorySignature = useMemo(
+    () => sortedRepositories.map(repository => repository.fullName).join('|'),
+    [sortedRepositories],
+  )
+  const githubViewerAuthor = useMemo(
+    () =>
+      githubViewer
+        ? {
+            avatarUrl: githubViewer.avatarUrl,
+            username: githubViewer.login,
+          }
+        : null,
+    [githubViewer],
+  )
   const githubSelectedAuthorUsernames = useMemo(
     () => getGithubSelectedAuthorUsernames(githubViewerAuthor?.username, githubSelectedAuthors),
     [githubSelectedAuthors, githubViewerAuthor?.username],
@@ -221,49 +234,75 @@ function GitHubWidgetContent() {
   )
   const filterKey = JSON.stringify({
     scope: {
-      repositories: githubSelectedRepositories.map(repository => repository.fullName).sort(),
-      visibleWorkItemTypes: githubVisibleWorkItemTypes,
+      repositories: sortedRepositories.map(repository => repository.fullName),
     },
     authors: [...githubSelectedAuthorUsernames].sort(),
     labels: [...githubSelectedLabelNames].sort(),
     showAll: showAllGithubWorkItems,
-    showClosed: githubShowClosedWorkItems,
-    showMentioned: showMentionedGithubWorkItems,
+    showMentioned: githubShowMentionedWorkItems,
   })
-  const [pagination, setPagination] = useState<{ key: string; cursors: GithubPageCursor[]; revision?: number }>({
-    key: filterKey,
-    cursors: [],
-  })
-  const cursors = pagination.key === filterKey ? pagination.cursors : []
-  const cursor = cursors[cursors.length - 1]
   const queryOptions = useMemo(
     () => JSON.parse(filterKey) as Omit<Parameters<typeof queryGithubWorkItems>[1], 'limit' | 'cursor'>,
     [filterKey],
   )
   const pageQuery = useCallback(
-    (signal: AbortSignal) => queryGithubWorkItems(db, { ...queryOptions, cursor, limit: 15, signal }),
-    [queryOptions, cursor],
+    (signal: AbortSignal) => queryGithubWorkItems(db, { ...queryOptions, signal }),
+    [queryOptions],
   )
   const authorsQuery = useCallback(() => queryGithubAuthors(db, queryOptions.scope), [queryOptions])
   const scopeKey = JSON.stringify([githubViewerAuthor?.username, queryOptions.scope])
   const page = useDexieQuery(pageQuery, scopeKey)
   const authors = useDexieQuery(authorsQuery, scopeKey)
-  useEffect(() => {
-    if (pagination.key !== filterKey) {
-      setPagination({ key: filterKey, cursors: [] })
-    } else if (!page.isPending && page.data && pagination.revision !== page.data.revision) {
-      const revision = page.data.revision
-      setPagination(current => {
-        if (current.key !== filterKey || current.revision === revision) return current
-        return { key: filterKey, cursors: current.revision === undefined ? current.cursors : [], revision }
-      })
-    }
-  }, [page.data, page.isPending, pagination.key, pagination.revision, filterKey])
   const githubAvailableAuthors = useMemo(
     () => mergeGithubAuthors(authors.data ?? [], githubSelectedAuthors, githubViewerAuthor ? [githubViewerAuthor] : []),
     [authors.data, githubSelectedAuthors, githubViewerAuthor],
   )
-  const workItems = page.data?.rows ?? emptyGithubWorkItems
+  const openWorkItems = page.data?.rows ?? emptyGithubWorkItems
+
+  const closedPaginationKey = `${showClosedPullRequests}:${githubViewer?.id ?? ''}:${sortedRepositorySignature}`
+  const [closedPagination, setClosedPagination] = useState({ key: closedPaginationKey, pageIndex: 0 })
+  const closedPageIndex = closedPagination.key === closedPaginationKey ? closedPagination.pageIndex : 0
+  useEffect(() => {
+    if (closedPagination.key !== closedPaginationKey) {
+      setClosedPagination({ key: closedPaginationKey, pageIndex: 0 })
+    }
+  }, [closedPagination.key, closedPaginationKey])
+  const closedPullRequestsQuery = useInfiniteQuery({
+    enabled:
+      showClosedPullRequests &&
+      repositoriesLoaded &&
+      !repositoriesError &&
+      Boolean(githubViewer) &&
+      sortedRepositories.length > 0,
+    initialPageParam: null as GithubClosedPullRequestsPageParam,
+    queryKey: queryKeys.github.closedPullRequests({
+      params: {
+        repositories: sortedRepositorySignature,
+        viewerId: githubViewer?.id ?? 0,
+      },
+    }),
+    queryFn: ({ pageParam, signal }) =>
+      fetchClosedGithubPullRequestsPage({
+        pageParam,
+        repositories: sortedRepositories,
+        signal,
+        viewerId: githubViewer!.id,
+      }),
+    getNextPageParam: lastPage => lastPage.nextPageParam,
+    staleTime: 60_000,
+  })
+  const closedPages = closedPullRequestsQuery.data?.pages
+  const loadedClosedPageCount = closedPages?.length ?? 0
+  const safeClosedPageIndex = Math.min(closedPageIndex, Math.max(0, loadedClosedPageCount - 1))
+  const currentClosedPage = closedPages?.[safeClosedPageIndex]
+  const closedPageWorkItems = useMemo(
+    () => currentClosedPage?.items.map(toClosedGithubWorkItem) ?? emptyGithubWorkItems,
+    [currentClosedPage],
+  )
+  const hasPreviousClosedPage = safeClosedPageIndex > 0
+  const hasNextClosedPage =
+    safeClosedPageIndex + 1 < loadedClosedPageCount || Boolean(closedPullRequestsQuery.hasNextPage)
+
   const clockifyUserQuery = useQuery({
     queryKey: queryKeys.clockify.loggedUser,
     queryFn: () => clockify.getLoggedUser(),
@@ -297,52 +336,91 @@ function GitHubWidgetContent() {
     const runningEntries = runningEntryQuery.data ?? []
     return runningEntries.find(entry => entry.userId === clockifyUserQuery.data?.id) ?? runningEntries[0] ?? null
   }, [clockifyUserQuery.data?.id, runningEntryQuery.data])
-  const readTracking = useCallback(() => {
-    const userId = clockifyUserQuery.data?.id
-    const workspaceId = selectedClockifyWorkspace?.id
-    return userId && workspaceId
-      ? queryClockifySummaries(
-          db,
-          { userId, workspaceId },
-          workItems,
-          item => item.id,
-          getGithubWorkItemInternalRef,
-          runningEntryQuery.data ?? [],
-        )
-      : Promise.resolve({})
-  }, [clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id, workItems, runningEntryQuery.data])
+  const visibleWorkItems = showClosedPullRequests ? closedPageWorkItems : openWorkItems
+  const readTracking = useCallback(
+    (signal: AbortSignal) => {
+      const userId = clockifyUserQuery.data?.id
+      const workspaceId = selectedClockifyWorkspace?.id
+      if (!userId || !workspaceId || (showClosedPullRequests && !visibleWorkItems.length)) {
+        return Promise.resolve(emptyClockifySummaries)
+      }
+      return queryClockifySummaries(
+        db,
+        { userId, workspaceId },
+        visibleWorkItems,
+        item => item.id,
+        getGithubWorkItemInternalRef,
+        runningEntryQuery.data ?? [],
+        new Date(),
+        Infinity,
+        signal,
+        async entries => resolveGithubClockifyEntryOwners(entries, queryOptions.scope),
+      )
+    },
+    [
+      clockifyUserQuery.data?.id,
+      selectedClockifyWorkspace?.id,
+      visibleWorkItems,
+      runningEntryQuery.data,
+      queryOptions.scope,
+    ],
+  )
   const trackingQuery = useDexieQuery(
     readTracking,
-    JSON.stringify([scopeKey, clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id]),
+    JSON.stringify([
+      scopeKey,
+      clockifyUserQuery.data?.id,
+      selectedClockifyWorkspace?.id,
+      showClosedPullRequests,
+      safeClosedPageIndex,
+    ]),
   )
-  const workItemTimeSummaries = trackingQuery.data ?? emptyClockifySummaries
   const workItemsWithTracking = useMemo(
-    () => mergeGithubWorkItemTimeSummaries(workItems, workItemTimeSummaries),
-    [workItemTimeSummaries, workItems],
+    () => mergeGithubWorkItemTimeSummaries(visibleWorkItems, trackingQuery.data ?? emptyClockifySummaries),
+    [visibleWorkItems, trackingQuery.data],
   )
   const workItemDescriptions = useMemo(
     () =>
       new Map(
-        workItemsWithTracking.map(item => [
+        (showClosedPullRequests ? emptyGithubWorkItems : workItemsWithTracking).map(item => [
           item.id,
           formatGithubWorkItemDescription({
             item,
-            issueTemplate: githubIssueDescriptionTemplate,
-            issueTemplateFallback: githubIssueDescriptionTemplateFallback,
             pullRequestTemplate: githubPullRequestDescriptionTemplate,
             pullRequestTemplateFallback: githubPullRequestDescriptionTemplateFallback,
           }),
         ]),
       ),
     [
-      githubIssueDescriptionTemplate,
-      githubIssueDescriptionTemplateFallback,
       githubPullRequestDescriptionTemplate,
       githubPullRequestDescriptionTemplateFallback,
+      showClosedPullRequests,
       workItemsWithTracking,
     ],
   )
-  const activeGithubWorkItemId = getClockifyEntryGithubWorkItem(runningEntry, workItemsWithTracking)?.id ?? null
+  const activeGithubWorkItemId = useMemo(() => {
+    if (showClosedPullRequests || !runningEntry) return null
+    const ownerId = resolveGithubWorkItemIdFromDescription(runningEntry.description, queryOptions.scope)
+    if (!ownerId) return null
+    return workItemsWithTracking.some(item => item.id === ownerId) ? ownerId : null
+  }, [workItemsWithTracking, queryOptions.scope, runningEntry, showClosedPullRequests])
+  const fetchAndAdvanceClosedPage = async (nextIndex: number) => {
+    if (closedPullRequestsQuery.isFetchingNextPage || !closedPullRequestsQuery.hasNextPage) return
+    const requestKey = closedPaginationKey
+    const nextResult = await closedPullRequestsQuery.fetchNextPage()
+    if (!nextResult.isError && (nextResult.data?.pages.length ?? 0) > nextIndex) {
+      setClosedPagination(current => (current.key === requestKey ? { key: requestKey, pageIndex: nextIndex } : current))
+    }
+  }
+  const handleNextClosedPage = async () => {
+    if (closedPullRequestsQuery.isFetchingNextPage) return
+    const nextIndex = safeClosedPageIndex + 1
+    if (nextIndex < loadedClosedPageCount) {
+      setClosedPagination({ key: closedPaginationKey, pageIndex: nextIndex })
+      return
+    }
+    await fetchAndAdvanceClosedPage(nextIndex)
+  }
   const startTrackingMutation = useMutation({
     mutationFn: async (item: SyncedGithubWorkItem) => {
       if (!clockifyTimerProject) {
@@ -425,7 +503,7 @@ function GitHubWidgetContent() {
   )
   const table = useReactTable({
     data: workItemsWithTracking,
-    columns: githubWorkItemColumns,
+    columns: showClosedPullRequests ? closedGithubWorkItemColumns : githubWorkItemColumns,
     getCoreRowModel: githubWorkItemTableCoreRowModel,
     meta: {
       activeGithubWorkItemId,
@@ -445,53 +523,63 @@ function GitHubWidgetContent() {
             <IconBrandGithub className="text-primary size-6" />
             <div className="min-w-0">
               <h2 className="text-base leading-6 font-semibold">GitHub</h2>
-              <p className="text-base-content/60 truncate text-sm">Issues and pull requests from active repositories</p>
+              <p className="text-base-content/60 truncate text-sm">Pull requests from active repositories</p>
             </div>
           </div>
 
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-4">
-            <GithubAuthorPicker
-              availableAuthors={githubAvailableAuthors}
-              currentAuthor={githubViewerAuthor}
-              selectedAuthors={githubSelectedAuthors}
-              onChange={authors => setGithubSelectedAuthors(authors)}
-            />
-            <GithubLabelPicker
-              repositories={githubSelectedRepositories}
-              selectedLabels={githubSelectedLabels}
-              onChange={labels => setGithubSelectedLabels(labels)}
-            />
+            {!showClosedPullRequests && (
+              <>
+                <GithubAuthorPicker
+                  availableAuthors={githubAvailableAuthors}
+                  currentAuthor={githubViewerAuthor}
+                  selectedAuthors={githubSelectedAuthors}
+                  onChange={authors => setGithubSelectedAuthors(authors)}
+                />
+                <GithubLabelPicker
+                  repositories={sortedRepositories}
+                  selectedLabels={githubSelectedLabels}
+                  onChange={labels => setGithubSelectedLabels(labels)}
+                />
+                <label
+                  className="flex h-8 cursor-pointer items-center gap-2 text-xs"
+                  title="Add pull requests where you were mentioned or requested to review">
+                  <input
+                    aria-label="Show GitHub pull requests that mention you or request your review"
+                    checked={githubShowMentionedWorkItems}
+                    className="toggle toggle-primary toggle-xs"
+                    type="checkbox"
+                    onChange={event => void setGithubShowMentionedWorkItems(event.currentTarget.checked)}
+                  />
+                  <span className="whitespace-nowrap">Mentions</span>
+                </label>
+                <label className="flex h-8 cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    aria-label="Show all GitHub pull requests"
+                    checked={showAllGithubWorkItems}
+                    className="toggle toggle-primary toggle-xs"
+                    type="checkbox"
+                    onChange={event => setShowAllGithubWorkItems(event.currentTarget.checked)}
+                  />
+                  <span className="whitespace-nowrap">Show all</span>
+                </label>
+              </>
+            )}
             <label
               className="flex h-8 cursor-pointer items-center gap-2 text-xs"
-              title="Add items where you were mentioned or requested to review">
+              title="Show Closed GitHub pull requests">
               <input
-                aria-label="Show GitHub work items that mention you or request your review"
-                checked={showMentionedGithubWorkItems}
+                aria-label="Show Closed GitHub pull requests"
+                checked={showClosedPullRequests}
                 className="toggle toggle-primary toggle-xs"
                 type="checkbox"
-                onChange={event => setShowMentionedGithubWorkItems(event.currentTarget.checked)}
+                onChange={event => {
+                  const checked = event.currentTarget.checked
+                  setShowClosedPullRequests(checked)
+                  if (checked) setManualWorkItem(null)
+                }}
               />
-              <span className="whitespace-nowrap">Mentions</span>
-            </label>
-            <label className="flex h-8 cursor-pointer items-center gap-2 text-xs">
-              <input
-                aria-label="Show all GitHub work items"
-                checked={showAllGithubWorkItems}
-                className="toggle toggle-primary toggle-xs"
-                type="checkbox"
-                onChange={event => setShowAllGithubWorkItems(event.currentTarget.checked)}
-              />
-              <span className="whitespace-nowrap">Show all</span>
-            </label>
-            <label className="flex h-8 cursor-pointer items-center gap-2 text-xs">
-              <input
-                aria-label="Show closed GitHub work items"
-                checked={githubShowClosedWorkItems}
-                className="toggle toggle-primary toggle-xs"
-                type="checkbox"
-                onChange={event => void setGithubShowClosedWorkItems(event.currentTarget.checked)}
-              />
-              <span className="whitespace-nowrap">Closed</span>
+              <span className="whitespace-nowrap">Show Closed</span>
             </label>
           </div>
         </header>
@@ -499,7 +587,7 @@ function GitHubWidgetContent() {
         <div className="overflow-x-auto">
           <table className="table-zebra table-sm table w-full table-fixed">
             <colgroup>
-              <col className="w-14" />
+              {!showClosedPullRequests && <col className="w-14" />}
               <col className="w-20" />
               <col className="w-32" />
               <col className="w-12" />
@@ -542,11 +630,14 @@ function GitHubWidgetContent() {
           </table>
         </div>
 
-        {(syncQuery.isLoading || (!page.data && !page.error)) && (
-          <div className="grid min-h-48 place-items-center">
-            <span className="loading loading-spinner loading-md" />
-          </div>
-        )}
+        {!showClosedPullRequests &&
+          ((!repositoriesLoaded && !repositoriesError) ||
+            syncQuery.isLoading ||
+            (!page.data && !page.error && !repositoriesError)) && (
+            <div className="grid min-h-48 place-items-center">
+              <span className="loading loading-spinner loading-md" />
+            </div>
+          )}
 
         {!!trackingQuery.error && (
           <div role="alert" className="text-error px-4 py-2 text-sm">
@@ -557,10 +648,11 @@ function GitHubWidgetContent() {
           </div>
         )}
 
-        {!!(syncQuery.isError || page.error || authors.error) && (
+        {!showClosedPullRequests && !!(repositoriesError || syncQuery.isError || page.error || authors.error) && (
           <div className="text-error grid min-h-48 place-items-center px-4 text-center text-sm">
             <span>
-              Could not load GitHub work items. {getErrorMessage(syncQuery.error ?? page.error ?? authors.error)}
+              Could not load GitHub pull requests.{' '}
+              {getErrorMessage(repositoriesError ?? syncQuery.error ?? page.error ?? authors.error)}
             </span>
             {!!(page.error || authors.error) && (
               <button
@@ -576,41 +668,105 @@ function GitHubWidgetContent() {
           </div>
         )}
 
-        {!!page.data && !authors.error && !syncQuery.isLoading && !syncQuery.isError && workItems.length === 0 && (
-          <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
-            No GitHub work items found.
-          </div>
-        )}
-        {!!page.data && (cursors.length > 0 || page.data.hasMore) && (
+        {!showClosedPullRequests &&
+          repositoriesLoaded &&
+          !repositoriesError &&
+          !!page.data &&
+          !authors.error &&
+          !syncQuery.isLoading &&
+          !syncQuery.isError &&
+          openWorkItems.length === 0 && (
+            <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
+              No GitHub pull requests found.
+            </div>
+          )}
+
+        {showClosedPullRequests &&
+          ((!repositoriesLoaded && !repositoriesError) ||
+            (sortedRepositories.length > 0 &&
+              ((!githubViewer && (viewerQuery?.isLoading || syncQuery.isLoading)) ||
+                (!!githubViewer &&
+                  (closedPullRequestsQuery.isPending ||
+                    (closedPullRequestsQuery.isFetching && !currentClosedPage)))))) && (
+            <div className="grid min-h-48 place-items-center">
+              <span className="loading loading-spinner loading-md" />
+            </div>
+          )}
+
+        {showClosedPullRequests &&
+          (!!repositoriesError ||
+            (repositoriesLoaded &&
+              sortedRepositories.length > 0 &&
+              ((!githubViewer && !!(viewerQuery?.isError || syncQuery.isError)) ||
+                (!!githubViewer && closedPullRequestsQuery.isError && !closedPullRequestsQuery.isFetching)))) && (
+            <div
+              role="alert"
+              className={cx(
+                'text-error text-sm',
+                currentClosedPage ? 'px-4 py-2' : 'grid min-h-48 place-items-center gap-2 px-4 text-center',
+              )}>
+              <span>
+                Could not load closed GitHub pull requests.{' '}
+                {getErrorMessage(
+                  repositoriesError ??
+                    (!githubViewer ? (viewerQuery?.error ?? syncQuery.error) : closedPullRequestsQuery.error),
+                )}
+              </span>{' '}
+              {!repositoriesError && (
+                <button
+                  className="btn btn-sm"
+                  type="button"
+                  onClick={() =>
+                    void (!githubViewer
+                      ? viewerQuery
+                        ? viewerQuery.refetch()
+                        : syncNow?.()
+                      : closedPullRequestsQuery.isFetchNextPageError
+                        ? fetchAndAdvanceClosedPage(loadedClosedPageCount)
+                        : closedPullRequestsQuery.refetch())
+                  }>
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
+        {showClosedPullRequests &&
+          repositoriesLoaded &&
+          !repositoriesError &&
+          (sortedRepositories.length === 0 ||
+            (!!githubViewer &&
+              !!currentClosedPage &&
+              !closedPullRequestsQuery.isError &&
+              closedPageWorkItems.length === 0)) && (
+            <div className="text-base-content/60 grid min-h-48 place-items-center px-4 text-center text-sm">
+              No closed pull requests found.
+            </div>
+          )}
+
+        {showClosedPullRequests && !!currentClosedPage && (hasPreviousClosedPage || hasNextClosedPage) && (
           <div className="flex justify-end gap-2 p-3">
             <button
               className="btn btn-sm"
               type="button"
-              disabled={page.isPending || !cursors.length}
+              disabled={closedPullRequestsQuery.isFetchingNextPage || !hasPreviousClosedPage}
               onClick={() =>
-                setPagination({ key: filterKey, cursors: cursors.slice(0, -1), revision: page.data?.revision })
+                setClosedPagination({ key: closedPaginationKey, pageIndex: Math.max(0, safeClosedPageIndex - 1) })
               }>
               Previous
             </button>
             <button
               className="btn btn-sm"
               type="button"
-              disabled={page.isPending || !page.data.hasMore}
-              onClick={() => {
-                if (page.data?.cursor)
-                  setPagination({
-                    key: filterKey,
-                    cursors: [...cursors, page.data.cursor],
-                    revision: page.data.revision,
-                  })
-              }}>
+              disabled={closedPullRequestsQuery.isFetchingNextPage || !hasNextClosedPage}
+              onClick={() => void handleNextClosedPage()}>
               Next
             </button>
           </div>
         )}
       </div>
 
-      {!!manualWorkItem && (
+      {!showClosedPullRequests && !!manualWorkItem && (
         <ClockifyEntryTimeDialog
           description={`${getGithubWorkItemLabel(manualWorkItem)}: ${manualWorkItem.title}`}
           workspaceId={clockifyTimerProject?.workspaceId}
@@ -621,8 +777,6 @@ function GitHubWidgetContent() {
               billable: clockifyBillable,
               description: formatGithubWorkItemDescription({
                 item: manualWorkItem,
-                issueTemplate: githubIssueDescriptionTemplate,
-                issueTemplateFallback: githubIssueDescriptionTemplateFallback,
                 pullRequestTemplate: githubPullRequestDescriptionTemplate,
                 pullRequestTemplateFallback: githubPullRequestDescriptionTemplateFallback,
               }),
@@ -1268,7 +1422,7 @@ function isGithubUsernameEqual(left: string | undefined, right: string | undefin
 }
 
 function getGithubWorkItemLabel(item: SyncedGithubWorkItem) {
-  return `${item.type === 'pullRequest' ? 'PR' : 'Issue'}#${item.number}`
+  return `PR#${item.number}`
 }
 
 function getGithubRepositoryName(repositoryFullName: string) {

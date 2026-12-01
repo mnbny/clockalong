@@ -7,19 +7,12 @@ import { useAppAuth } from '../hooks/useAppAuth'
 import { queryKeys } from '../lib/query-client'
 import { createGithubClient } from '../services/github/client'
 import {
-  defaultGithubIssueDescriptionTemplate,
-  defaultGithubIssueDescriptionTemplateFallback,
   defaultGithubPullRequestDescriptionTemplate,
   defaultGithubPullRequestDescriptionTemplateFallback,
-  formatGithubIssueDescriptionTemplate,
   formatGithubPullRequestDescriptionTemplate,
-  getUnknownGithubIssueDescriptionTemplateTokens,
   getUnknownGithubPullRequestDescriptionTemplateTokens,
-  type GithubDescriptionTemplateToken,
-  type GithubDescriptionTemplateTokenGroup,
-  githubIssueDescriptionTemplateTokenGroups,
+  type GithubPullRequestDescriptionTemplateToken,
   githubPullRequestDescriptionTemplateTokenGroups,
-  sampleGithubIssueDescriptionTemplateValues,
   sampleGithubPullRequestDescriptionTemplateValues,
 } from '../services/github/description-template'
 import {
@@ -27,11 +20,7 @@ import {
   type GithubWorkItemSyncIntervalOption,
   githubWorkItemSyncIntervalOptions,
 } from '../services/github/sync-settings'
-import {
-  defaultGithubWorkItemSyncLimit,
-  type GithubSelectedRepository,
-  maxGithubWorkItemSyncLimit,
-} from '../services/storage/config'
+import { type GithubSelectedRepository } from '../services/storage/config'
 import { useStorage } from '../services/storage/useStorage'
 import { cx } from '../utils/cx'
 import { getErrorMessage } from '../utils/errors'
@@ -58,7 +47,7 @@ function DisconnectedGitHubSettings({ authLoading }: { authLoading: boolean }) {
 
   return (
     <SettingsSection title="GitHub">
-      <SettingsRow label="GitHub account" description="Connect GitHub to sync issues and pull requests.">
+      <SettingsRow label="GitHub account" description="Connect GitHub to sync pull requests.">
         <button
           className="btn btn-primary"
           disabled={authLoading || connecting}
@@ -80,17 +69,7 @@ function DisconnectedGitHubSettings({ authLoading }: { authLoading: boolean }) {
 
 function ConnectedGitHubSettings() {
   const [githubSelectedRepositories, setGithubSelectedRepositories] = useStorage('githubSelectedRepositories')
-  const [githubVisibleWorkItemTypes, setGithubVisibleWorkItemTypes] = useStorage('githubVisibleWorkItemTypes')
-  const [githubWorkItemSyncLimit, setGithubWorkItemSyncLimit] = useStorage('githubWorkItemSyncLimit')
   const [githubWorkItemSyncInterval, setGithubWorkItemSyncInterval] = useStorage('githubWorkItemSyncInterval')
-  const [githubShowClosedWorkItems, setGithubShowClosedWorkItems] = useStorage('githubShowClosedWorkItems')
-  const [githubIssueDescriptionTemplate, setGithubIssueDescriptionTemplate, resetGithubIssueDescriptionTemplate] =
-    useStorage('githubIssueDescriptionTemplate')
-  const [
-    githubIssueDescriptionTemplateFallback,
-    setGithubIssueDescriptionTemplateFallback,
-    resetGithubIssueDescriptionTemplateFallback,
-  ] = useStorage('githubIssueDescriptionTemplateFallback')
   const [
     githubPullRequestDescriptionTemplate,
     setGithubPullRequestDescriptionTemplate,
@@ -101,7 +80,6 @@ function ConnectedGitHubSettings() {
     setGithubPullRequestDescriptionTemplateFallback,
     resetGithubPullRequestDescriptionTemplateFallback,
   ] = useStorage('githubPullRequestDescriptionTemplateFallback')
-  const [descriptionTemplateTab, setDescriptionTemplateTab] = useState<'issues' | 'pullRequests'>('issues')
   const repositoriesQuery = useQuery({
     queryKey: queryKeys.github.repositories,
     queryFn: fetchGithubRepositoryCandidates,
@@ -117,14 +95,14 @@ function ConnectedGitHubSettings() {
       <SettingsRow label="Sync: Active" description="Repositories included in GitHub sync.">
         <div className="grid w-full gap-3">
           <div className="flex min-h-6 items-center">
-            {repositoriesQuery.isFetching ? <span className="loading loading-spinner loading-xs" /> : null}
+            {repositoriesQuery.isFetching && <span className="loading loading-spinner loading-xs" />}
           </div>
 
-          {repositoriesQuery.isError ? (
+          {repositoriesQuery.isError && (
             <div className="alert alert-error max-w-md py-2 text-sm">
               Could not load GitHub repositories: {getErrorMessage(repositoriesQuery.error)}
             </div>
-          ) : null}
+          )}
 
           <GithubRepositoryPicker
             candidateRepositories={candidateRepositories}
@@ -133,68 +111,15 @@ function ConnectedGitHubSettings() {
             onChange={repositories => setGithubSelectedRepositories(repositories)}
           />
 
-          {repositoriesQuery.isSuccess && !candidateRepositories.length ? (
+          {repositoriesQuery.isSuccess && !candidateRepositories.length && (
             <div className="text-base-content/60 text-sm">No repositories available.</div>
-          ) : null}
+          )}
         </div>
       </SettingsRow>
 
-      <SettingsRow label="Sync: Types" description="GitHub item types included in sync.">
-        <fieldset className="flex flex-wrap items-center gap-4" aria-label="GitHub work item types">
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              checked={githubVisibleWorkItemTypes.pullRequests}
-              className="checkbox checkbox-primary checkbox-sm"
-              type="checkbox"
-              onChange={event =>
-                void setGithubVisibleWorkItemTypes({
-                  ...githubVisibleWorkItemTypes,
-                  pullRequests: event.currentTarget.checked,
-                })
-              }
-            />
-            <span className="text-sm leading-6">Pull requests</span>
-          </label>
-
-          <label className="flex cursor-pointer items-center gap-2">
-            <input
-              checked={githubVisibleWorkItemTypes.issues}
-              className="checkbox checkbox-primary checkbox-sm"
-              type="checkbox"
-              onChange={event =>
-                void setGithubVisibleWorkItemTypes({
-                  ...githubVisibleWorkItemTypes,
-                  issues: event.currentTarget.checked,
-                })
-              }
-            />
-            <span className="text-sm leading-6">Issues</span>
-          </label>
-        </fieldset>
-      </SettingsRow>
-
-      <SettingsRow label="Work item fetch limit" description="Number of GitHub items to sync per repository.">
-        <label className="input input-primary w-full max-w-32">
-          <input
-            aria-label="GitHub work item fetch limit"
-            className="min-w-0 grow text-sm"
-            max={maxGithubWorkItemSyncLimit}
-            min={1}
-            step={1}
-            type="number"
-            value={githubWorkItemSyncLimit}
-            onChange={event =>
-              void setGithubWorkItemSyncLimit(
-                normalizePositiveInteger(event.currentTarget.value, defaultGithubWorkItemSyncLimit),
-              )
-            }
-          />
-        </label>
-      </SettingsRow>
-
-      <SettingsRow label="Sync: Interval" description="How often GitHub work items refresh.">
+      <SettingsRow label="Sync: Interval" description="How often GitHub pull requests refresh.">
         <select
-          aria-label="GitHub work item sync interval"
+          aria-label="GitHub pull request sync interval"
           className="select select-primary w-full max-w-56"
           value={githubWorkItemSyncInterval}
           onChange={event =>
@@ -208,79 +133,19 @@ function ConnectedGitHubSettings() {
         </select>
       </SettingsRow>
 
-      <SettingsRow label="Dashboard: Closed Items" description="Show closed pull requests on the dashboard.">
-        <input
-          aria-label="Show closed GitHub work items"
-          checked={githubShowClosedWorkItems}
-          className="toggle toggle-primary"
-          type="checkbox"
-          onChange={event => void setGithubShowClosedWorkItems(event.currentTarget.checked)}
+      <SettingsRow label="Clockify: Template" description="Clockify description format for GitHub pull request timers.">
+        <GithubPullRequestDescriptionTemplateEditor
+          fallback={githubPullRequestDescriptionTemplateFallback}
+          value={githubPullRequestDescriptionTemplate}
+          onReset={async () => {
+            await Promise.all([
+              resetGithubPullRequestDescriptionTemplate(),
+              resetGithubPullRequestDescriptionTemplateFallback(),
+            ])
+          }}
+          onSave={setGithubPullRequestDescriptionTemplate}
+          onSaveFallback={setGithubPullRequestDescriptionTemplateFallback}
         />
-      </SettingsRow>
-
-      <SettingsRow label="Clockify: Template" description="Clockify description format for GitHub timers.">
-        <div className="flex w-full min-w-0 flex-col gap-4">
-          <div className="tabs tabs-box w-fit">
-            <button
-              className={cx('tab', descriptionTemplateTab === 'issues' && 'tab-active')}
-              type="button"
-              onClick={() => setDescriptionTemplateTab('issues')}>
-              Issues
-            </button>
-            <button
-              className={cx('tab', descriptionTemplateTab === 'pullRequests' && 'tab-active')}
-              type="button"
-              onClick={() => setDescriptionTemplateTab('pullRequests')}>
-              Pull requests
-            </button>
-          </div>
-
-          {descriptionTemplateTab === 'issues' ? (
-            <GithubDescriptionTemplateEditor
-              defaultFallback={defaultGithubIssueDescriptionTemplateFallback}
-              defaultValue={defaultGithubIssueDescriptionTemplate}
-              fallback={githubIssueDescriptionTemplateFallback}
-              formatPreview={(template, values, fallback) =>
-                formatGithubIssueDescriptionTemplate(template, values, { fallback })
-              }
-              getUnknownTokens={getUnknownGithubIssueDescriptionTemplateTokens}
-              sampleValues={sampleGithubIssueDescriptionTemplateValues}
-              saveLabel="GitHub issue description format"
-              tokenGroups={githubIssueDescriptionTemplateTokenGroups}
-              value={githubIssueDescriptionTemplate}
-              onReset={async () => {
-                await Promise.all([
-                  resetGithubIssueDescriptionTemplate(),
-                  resetGithubIssueDescriptionTemplateFallback(),
-                ])
-              }}
-              onSave={setGithubIssueDescriptionTemplate}
-              onSaveFallback={setGithubIssueDescriptionTemplateFallback}
-            />
-          ) : (
-            <GithubDescriptionTemplateEditor
-              defaultFallback={defaultGithubPullRequestDescriptionTemplateFallback}
-              defaultValue={defaultGithubPullRequestDescriptionTemplate}
-              fallback={githubPullRequestDescriptionTemplateFallback}
-              formatPreview={(template, values, fallback) =>
-                formatGithubPullRequestDescriptionTemplate(template, values, { fallback })
-              }
-              getUnknownTokens={getUnknownGithubPullRequestDescriptionTemplateTokens}
-              sampleValues={sampleGithubPullRequestDescriptionTemplateValues}
-              saveLabel="GitHub pull request description format"
-              tokenGroups={githubPullRequestDescriptionTemplateTokenGroups}
-              value={githubPullRequestDescriptionTemplate}
-              onReset={async () => {
-                await Promise.all([
-                  resetGithubPullRequestDescriptionTemplate(),
-                  resetGithubPullRequestDescriptionTemplateFallback(),
-                ])
-              }}
-              onSave={setGithubPullRequestDescriptionTemplate}
-              onSaveFallback={setGithubPullRequestDescriptionTemplateFallback}
-            />
-          )}
-        </div>
       </SettingsRow>
     </SettingsSection>
   )
@@ -413,7 +278,7 @@ function GithubRepositoryPicker({
         <IconChevronDown className={cx('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
       </button>
 
-      {open ? (
+      {open && (
         <div
           aria-label="Select GitHub repositories"
           className="border-base-content/10 bg-base-100 rounded-box absolute top-full left-0 z-50 mt-2 w-full border p-3 shadow-sm"
@@ -428,7 +293,7 @@ function GithubRepositoryPicker({
               value={search}
               onChange={event => setSearch(event.currentTarget.value)}
             />
-            {search ? (
+            {!!search && (
               <button
                 aria-label="Clear repository search"
                 className="btn btn-ghost btn-xs btn-circle"
@@ -436,7 +301,7 @@ function GithubRepositoryPicker({
                 onClick={() => setSearch('')}>
                 <IconX className="size-3" />
               </button>
-            ) : null}
+            )}
           </div>
 
           <div className="border-base-content/10 mt-3 max-h-64 overflow-y-auto border-y py-1">
@@ -480,53 +345,40 @@ function GithubRepositoryPicker({
             </button>
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   )
 }
 
-type GithubDescriptionTemplateEditorProps = {
-  defaultFallback: string
-  defaultValue: string
+type GithubPullRequestDescriptionTemplateEditorProps = {
   fallback: string
-  formatPreview: (
-    template: string,
-    values: Record<string, string | number | null | undefined>,
-    fallback: string,
-  ) => string
-  getUnknownTokens: (template: string) => string[]
-  sampleValues: Record<string, string | number | null | undefined>
-  saveLabel: string
-  tokenGroups: GithubDescriptionTemplateTokenGroup<GithubDescriptionTemplateToken>[]
   value: string
   onReset: () => Promise<void>
   onSave: (value: string) => Promise<void>
   onSaveFallback: (value: string) => Promise<void>
 }
 
-function GithubDescriptionTemplateEditor({
-  defaultFallback,
-  defaultValue,
+function GithubPullRequestDescriptionTemplateEditor({
   fallback,
-  formatPreview,
-  getUnknownTokens,
-  sampleValues,
-  saveLabel,
-  tokenGroups,
   value,
   onReset,
   onSave,
   onSaveFallback,
-}: GithubDescriptionTemplateEditorProps) {
+}: GithubPullRequestDescriptionTemplateEditorProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState(value)
   const [fallbackDraft, setFallbackDraft] = useState(fallback)
   const normalizedDraft = draft.trim()
   const normalizedFallbackDraft = fallbackDraft.trim()
-  const unknownTokens = useMemo(() => getUnknownTokens(draft), [draft, getUnknownTokens])
+  const unknownTokens = useMemo(() => getUnknownGithubPullRequestDescriptionTemplateTokens(draft), [draft])
   const preview = useMemo(
-    () => formatPreview(draft || defaultValue, sampleValues, normalizedFallbackDraft || defaultFallback),
-    [defaultFallback, defaultValue, draft, formatPreview, normalizedFallbackDraft, sampleValues],
+    () =>
+      formatGithubPullRequestDescriptionTemplate(
+        draft || defaultGithubPullRequestDescriptionTemplate,
+        sampleGithubPullRequestDescriptionTemplateValues,
+        { fallback: normalizedFallbackDraft || defaultGithubPullRequestDescriptionTemplateFallback },
+      ),
+    [draft, normalizedFallbackDraft],
   )
   const invalid = !normalizedDraft || unknownTokens.length > 0
   const changed = draft !== value || fallbackDraft !== fallback
@@ -539,7 +391,7 @@ function GithubDescriptionTemplateEditor({
     setFallbackDraft(fallback)
   }, [fallback])
 
-  const insertToken = (token: GithubDescriptionTemplateToken) => {
+  const insertToken = (token: GithubPullRequestDescriptionTemplateToken) => {
     const input = inputRef.current
     const tokenText = `{${token}}`
 
@@ -567,7 +419,7 @@ function GithubDescriptionTemplateEditor({
 
     try {
       await Promise.all([onSave(normalizedDraft), onSaveFallback(normalizedFallbackDraft)])
-      appToast.success(`${saveLabel} saved`)
+      appToast.success('GitHub pull request description format saved')
     } catch (error) {
       appToast.error('Could not save description format', {
         description: getErrorMessage(error),
@@ -578,9 +430,9 @@ function GithubDescriptionTemplateEditor({
   const resetTemplate = async () => {
     try {
       await onReset()
-      setDraft(defaultValue)
-      setFallbackDraft(defaultFallback)
-      appToast.success(`${saveLabel} reset`)
+      setDraft(defaultGithubPullRequestDescriptionTemplate)
+      setFallbackDraft(defaultGithubPullRequestDescriptionTemplateFallback)
+      appToast.success('GitHub pull request description format reset')
     } catch (error) {
       appToast.error('Could not reset description format', {
         description: getErrorMessage(error),
@@ -603,14 +455,14 @@ function GithubDescriptionTemplateEditor({
           onChange={event => setDraft(event.currentTarget.value)}
         />
 
-        {unknownTokens.length > 0 ? (
+        {unknownTokens.length > 0 && (
           <p className="fieldset-label text-error">
             Unknown {unknownTokens.length === 1 ? 'variable' : 'variables'}:{' '}
             {unknownTokens.map(token => `{${token}}`).join(', ')}
           </p>
-        ) : null}
+        )}
 
-        {!normalizedDraft ? <p className="fieldset-label text-error">Description format is required.</p> : null}
+        {!normalizedDraft && <p className="fieldset-label text-error">Description format is required.</p>}
       </fieldset>
 
       <fieldset className="fieldset w-full max-w-xs">
@@ -628,20 +480,20 @@ function GithubDescriptionTemplateEditor({
       <div className="bg-base-200 rounded-box min-w-0 p-3">
         <div className="text-base-content/60 text-xs leading-5 font-medium">Preview</div>
         <div className="overflow-wrap-anywhere font-mono text-sm leading-6 whitespace-pre-wrap">
-          {preview || defaultValue}
+          {preview || defaultGithubPullRequestDescriptionTemplate}
         </div>
       </div>
 
       <div className="flex flex-col gap-3">
-        {tokenGroups.map(group => (
+        {githubPullRequestDescriptionTemplateTokenGroups.map(group => (
           <div key={group.label} className="flex min-w-0 flex-col gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <div className="text-base-content/60 text-xs leading-5 font-medium">{group.label}</div>
-              {group.label === 'Tracking' ? (
+              {group.label === 'Tracking' && (
                 <div className="text-base-content/50 text-xs leading-5">
                   Recommended so Clockalong can match Clockify entries back to source items.
                 </div>
-              ) : null}
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {group.tokens.map(token => (
@@ -726,14 +578,4 @@ function getGithubRepositorySelectionLabel(count: number) {
   }
 
   return `${count} ${count === 1 ? 'repository' : 'repositories'} selected`
-}
-
-function normalizePositiveInteger(value: string, fallback: number) {
-  const parsedValue = Number(value)
-
-  if (!Number.isFinite(parsedValue)) {
-    return fallback
-  }
-
-  return Math.min(maxGithubWorkItemSyncLimit, Math.max(1, Math.floor(parsedValue)))
 }

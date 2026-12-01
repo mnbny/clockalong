@@ -16,15 +16,15 @@ vi.mock('../../../src/hooks/useAppAuth', () => ({
 }))
 vi.mock('../../../src/hooks/useClockifyTimerProject', () => ({ useClockifyTimerProject: () => null }))
 vi.mock('../../../src/services/github/sync', () => ({
-  useGithubSync: () => ({ queries: { syncQuery: { isSuccess: true } } }),
+  useGithubSync: () => ({
+    queries: { syncQuery: { isSuccess: true }, viewerQuery: { isSuccess: true } },
+    repositoriesError: null,
+    repositoriesLoaded: true,
+    viewer: { avatarUrl: null, id: 1, login: 'viewer' },
+  }),
 }))
 vi.mock('../../../src/services/linear/sync', () => ({
   useLinearSync: () => ({ viewerId: 'viewer', queries: { syncQuery: { isSuccess: true } } }),
-}))
-vi.mock('../../../src/services/github/client', () => ({
-  createGithubClient: async () => ({
-    rest: { users: { getAuthenticated: async () => ({ data: { login: 'viewer' } }) } },
-  }),
 }))
 vi.mock('../../../src/services/clockify/client', () => ({
   clockify: {
@@ -37,15 +37,14 @@ vi.mock('../../../src/services/storage/useStorage', () => ({
   useStorage: (key: string) => {
     const defaults: Record<string, unknown> = {
       githubSelectedRepositories: [],
-      githubVisibleWorkItemTypes: { issues: true, pullRequests: true },
       githubSelectedAuthors: [],
       githubSelectedLabels: [],
-      githubShowClosedWorkItems: false,
+      githubShowMentionedWorkItems: false,
       linearTicketSortOrder: 'custom',
       clockifyBillable: true,
     }
     const [value, setValue] = useState(defaults[key])
-    return [value, async (next: unknown) => setValue(next), async () => {}]
+    return [value, async (next: unknown) => setValue(next), async () => {}, { error: null, loaded: true }]
   },
 }))
 

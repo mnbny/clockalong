@@ -49,14 +49,10 @@ const settingsBackupKeys = [
   'linearTicketSyncInterval',
   'linearTicketSortOrder',
   'githubSelectedRepositories',
-  'githubVisibleWorkItemTypes',
-  'githubWorkItemSyncLimit',
   'githubWorkItemSyncInterval',
   'githubSelectedAuthors',
   'githubSelectedLabels',
-  'githubShowClosedWorkItems',
-  'githubIssueDescriptionTemplate',
-  'githubIssueDescriptionTemplateFallback',
+  'githubShowMentionedWorkItems',
   'githubPullRequestDescriptionTemplate',
   'githubPullRequestDescriptionTemplateFallback',
   'theme',
@@ -618,8 +614,18 @@ function getDownloadTimestamp(date: Date) {
     .replace(/[:.]/g, '-')
 }
 
-async function downloadSettingsBackup() {
+export async function createSettingsBackupSnapshot() {
   const snapshot = await storage.getSnapshot()
+
+  return Object.fromEntries(
+    settingsBackupKeys.flatMap(key =>
+      Object.prototype.hasOwnProperty.call(snapshot, key) ? [[key, snapshot[key]] as const] : [],
+    ),
+  )
+}
+
+async function downloadSettingsBackup() {
+  const snapshot = await createSettingsBackupSnapshot()
 
   downloadTextFile(
     JSON.stringify(snapshot, null, 2),
@@ -654,7 +660,7 @@ function getSettingsImportDescription(importedCount: number, skippedCount: numbe
   return `${importedLabel}; ${skippedCount} unsupported setting${skippedCount === 1 ? '' : 's'} skipped`
 }
 
-async function importSettingsBackup(snapshot: Record<string, unknown>) {
+export async function importSettingsBackup(snapshot: Record<string, unknown>) {
   const importedKeys: SettingsBackupKey[] = []
   const skippedKeys: SettingsBackupKey[] = []
 
