@@ -43,7 +43,10 @@ export class StorageService<T extends StorageConfig> {
     return Object.fromEntries(await store.entries())
   }
 
-  get = async <K extends StorageKey<typeof this.config>>(key: K): Promise<StorageValue<typeof this.config, K>> => {
+  get = async <K extends StorageKey<typeof this.config>>(
+    key: K,
+    options?: { throwOnError?: boolean },
+  ): Promise<StorageValue<typeof this.config, K>> => {
     type Value = StorageValue<typeof this.config, K>
     const defaultValue = this.config[key]?.default as Value
 
@@ -58,6 +61,9 @@ export class StorageService<T extends StorageConfig> {
       return value ?? defaultValue
     } catch (error) {
       console.warn(`[storage] Error retrieving value for key ${String(key)}:`, error)
+      if (options?.throwOnError) {
+        throw error
+      }
       return defaultValue
     }
   }
@@ -133,10 +139,16 @@ export class StorageService<T extends StorageConfig> {
       return null
     }
 
-    this.storePromise ??= Store.load(this.path, this.options).then(async store => {
-      await this.validateAndMigrateVersions(store)
-      return store
-    })
+    this.storePromise ??= Store.load(this.path, this.options).then(
+      async store => {
+        await this.validateAndMigrateVersions(store)
+        return store
+      },
+      error => {
+        this.storePromise = undefined
+        throw error
+      },
+    )
 
     return this.storePromise
   }

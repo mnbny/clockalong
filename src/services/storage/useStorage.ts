@@ -4,6 +4,11 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { storage } from './config'
 
+export type StorageHookState = {
+  error: unknown
+  loaded: boolean
+}
+
 export function useStorage<K extends StorageKey<typeof storage.config>>(
   key: K,
   initialValue: StorageValue<typeof storage.config, K> = storage.config[key].default,
@@ -11,30 +16,41 @@ export function useStorage<K extends StorageKey<typeof storage.config>>(
   StorageValue<typeof storage.config, K>,
   (value: StorageSetterValue<typeof storage.config, K>) => Promise<void>,
   () => Promise<void>,
+  StorageHookState,
 ] {
   type Value = StorageValue<typeof storage.config, K>
   const defaultValue = storage.config[key]?.default as Value
   const [value, setValue] = useState<Value>(initialValue)
+  const [state, setState] = useState<StorageHookState>({ error: null, loaded: false })
 
   useEffect(() => {
     let cancelled = false
+    let updatedFromEvent = false
     let unlisten: (() => void) | undefined
 
+    setState({ error: null, loaded: false })
+
     storage
-      .get(key)
+      .get(key, { throwOnError: true })
       .then(storedValue => {
-        if (!cancelled) {
+        if (!cancelled && !updatedFromEvent) {
           setValue(storedValue)
+          setState({ error: null, loaded: true })
         }
       })
       .catch(error => {
         console.warn(`[storage hook] Error loading storage value for key ${String(key)}:`, error)
+        if (!cancelled && !updatedFromEvent) {
+          setState({ error, loaded: false })
+        }
       })
 
     storage
       .onKeyChange(key, nextValue => {
         if (!cancelled) {
+          updatedFromEvent = true
           setValue(nextValue ?? defaultValue)
+          setState({ error: null, loaded: true })
         }
       })
       .then(nextUnlisten => {
@@ -63,6 +79,7 @@ export function useStorage<K extends StorageKey<typeof storage.config>>(
 
       await storage.set(key, nextValue)
       setValue(nextValue ?? defaultValue)
+      setState({ error: null, loaded: true })
     },
     [defaultValue, key],
   )
@@ -70,9 +87,10 @@ export function useStorage<K extends StorageKey<typeof storage.config>>(
   const reset = useCallback(async () => {
     await storage.remove(key)
     setValue(defaultValue)
+    setState({ error: null, loaded: true })
   }, [defaultValue, key])
 
-  return [value, setStoredValue, reset]
+  return [value, setStoredValue, reset, state]
 }
 
 export type UseStorageConfig = StorageConfig
