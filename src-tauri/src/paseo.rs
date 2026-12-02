@@ -1,7 +1,20 @@
+use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 use tauri_plugin_store::StoreExt;
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    process::Command,
+};
+use tokio_tungstenite::{
+    tungstenite::{protocol::WebSocketConfig, Message},
+    WebSocketStream,
+};
+use url::Url;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,7 +152,7 @@ pub struct PaseoProject {
     path: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PaseoMode {
     id: String,
     label: String,
@@ -147,7 +160,7 @@ pub struct PaseoMode {
     description: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaseoProvider {
     id: String,
@@ -160,7 +173,7 @@ pub struct PaseoProvider {
 #[serde(rename_all = "camelCase")]
 struct PaseoRuntime {
     home: PathBuf,
-    daemon_node: Option<PathBuf>,
+    listen: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -217,63 +230,275 @@ pub async fn paseo_projects() -> Result<Vec<PaseoProject>, String> {
         .collect())
 }
 
-fn provider_client_path() -> Result<PathBuf, String> {
-    let cli = executable()
-        .and_then(|path| path.canonicalize().ok())
-        .ok_or("Paseo is not installed.")?;
-    for directory in cli.ancestors().skip(1).take(4) {
-        let archive = directory.join("app.asar");
-        if archive.is_file() {
-            return Ok(archive.join("node_modules/@getpaseo/cli/dist/utils/client.js"));
+const MAX_DAEMON_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const PROVIDER_READ_ERROR: &str =
+    "Could not read Paseo permission modes. Open Paseo and try again.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum DaemonTarget {
+    Tcp(String),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotProviderEntry {
+    provider: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    default_mode_id: Option<String>,
+    #[serde(default)]
+    modes: Vec<PaseoMode>,
+}
+
+#[derive(Deserialize)]
+struct CompactProvidersSnapshot {
+    #[serde(default)]
+    entries: Vec<SnapshotProviderEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProvidersSnapshotPayload {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    entries: Vec<SnapshotProviderEntry>,
+    #[serde(default)]
+    compact_snapshot: Option<CompactProvidersSnapshot>,
+}
+
+fn parse_daemon_target(listen: &str) -> Result<DaemonTarget, String> {
+    let trimmed = listen.trim();
+    if trimmed.is_empty() {
+        return Err("Paseo status details are unavailable. Try again shortly.".into());
+    }
+    #[cfg(unix)]
+    if let Some(raw) = trimmed
+        .strip_prefix("unix://")
+        .or_else(|| (trimmed.starts_with('/') || trimmed.starts_with("~/")).then_some(trimmed))
+    {
+        let path = if let Some(rest) = raw.strip_prefix("~/") {
+            let home = std::env::var_os("HOME").ok_or(PROVIDER_READ_ERROR)?;
+            PathBuf::from(home).join(rest)
+        } else {
+            PathBuf::from(raw)
+        };
+        if path.as_os_str().is_empty() || raw == "~" {
+            return Err("Paseo returned an invalid daemon endpoint.".into());
         }
-        let client = directory.join("utils/client.js");
-        if client.is_file() {
-            return Ok(client);
-        }
-        let client = directory.join("node_modules/@getpaseo/cli/dist/utils/client.js");
-        if client.is_file() {
-            return Ok(client);
+        return Ok(DaemonTarget::Unix(path));
+    }
+    let parsed = Url::parse(&format!("tcp://{trimmed}"))
+        .map_err(|_| "Paseo returned an invalid daemon endpoint.")?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (!parsed.path().is_empty() && parsed.path() != "/")
+    {
+        return Err("Paseo returned an invalid daemon endpoint.".into());
+    }
+    let host = match parsed
+        .host_str()
+        .ok_or("Paseo returned an invalid daemon endpoint.")?
+    {
+        "0.0.0.0" => "127.0.0.1",
+        "[::]" => "[::1]",
+        other => other,
+    };
+    let port = parsed
+        .port()
+        .ok_or("Paseo returned an invalid daemon endpoint.")?;
+    Ok(DaemonTarget::Tcp(format!("{host}:{port}")))
+}
+
+fn daemon_auth(home: &Path, env_password: Option<&str>) -> Option<serde_json::Value> {
+    if let Some(password) = env_password.filter(|value| !value.is_empty()) {
+        return Some(serde_json::json!({ "kind": "password", "password": password }));
+    }
+    let raw = std::fs::read_to_string(home.join("local-credential")).ok()?;
+    let token = raw.trim();
+    if token.len() == 43
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        Some(serde_json::json!({ "kind": "localCredential", "token": token }))
+    } else {
+        None
+    }
+}
+
+async fn next_json<S>(ws: &mut WebSocketStream<S>) -> Result<serde_json::Value, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Text(text))) => {
+                if let Ok(value) = serde_json::from_str(&text) {
+                    return Ok(value);
+                }
+            }
+            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                return Err(PROVIDER_READ_ERROR.into());
+            }
+            Some(Ok(_)) => {}
         }
     }
-    Err("Could not locate Paseo's provider client. Update or reinstall Paseo.".into())
+}
+
+async fn fetch_providers_over_ws<S>(
+    ws_url: &str,
+    stream: S,
+    auth: Option<serde_json::Value>,
+) -> Result<Vec<PaseoProvider>, String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_DAEMON_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_DAEMON_MESSAGE_BYTES));
+    let (mut ws, _) = tokio_tungstenite::client_async_with_config(ws_url, stream, Some(config))
+        .await
+        .map_err(|_| PROVIDER_READ_ERROR.to_string())?;
+
+    // Without all_providers, Paseo hides providers beyond claude and codex.
+    let mut hello = serde_json::json!({
+        "type": "hello",
+        "clientId": "clockalong",
+        "clientType": "cli",
+        "protocolVersion": 1,
+        "capabilities": { "all_providers": true, "hello_rejection": true },
+    });
+    if let Some(auth) = auth {
+        hello["auth"] = auth;
+    }
+    ws.send(Message::Text(hello.to_string().into()))
+        .await
+        .map_err(|_| PROVIDER_READ_ERROR.to_string())?;
+
+    loop {
+        let value = next_json(&mut ws).await?;
+        if value["type"] == "hello_rejected" {
+            return Err(PROVIDER_READ_ERROR.into());
+        }
+        if value["type"] == "session"
+            && value["message"]["type"] == "status"
+            && value["message"]["payload"]["status"] == "server_info"
+        {
+            break;
+        }
+    }
+
+    let request_id = format!("clockalong-{:016x}", rand::random::<u64>());
+    let request = serde_json::json!({
+        "type": "session",
+        "message": { "type": "get_providers_snapshot_request", "requestId": request_id },
+    });
+    ws.send(Message::Text(request.to_string().into()))
+        .await
+        .map_err(|_| PROVIDER_READ_ERROR.to_string())?;
+
+    let snapshot = loop {
+        let value = next_json(&mut ws).await?;
+        if value["type"] != "session"
+            || value["message"]["type"] != "get_providers_snapshot_response"
+        {
+            continue;
+        }
+        let parsed: ProvidersSnapshotPayload =
+            serde_json::from_value(value["message"]["payload"].clone()).map_err(|_| {
+                "Paseo returned unsupported provider metadata. Update Paseo and try again."
+                    .to_string()
+            })?;
+        if parsed
+            .request_id
+            .as_deref()
+            .is_some_and(|received| received != request_id)
+        {
+            continue;
+        }
+        break parsed;
+    };
+
+    let _ = ws.close(None).await;
+    let entries = snapshot
+        .compact_snapshot
+        .map(|compact| compact.entries)
+        .unwrap_or(snapshot.entries);
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.enabled && entry.status == "ready")
+        .map(|entry| PaseoProvider {
+            label: entry.label.unwrap_or_else(|| entry.provider.clone()),
+            id: entry.provider,
+            default_mode_id: entry.default_mode_id,
+            modes: entry.modes,
+        })
+        .collect())
+}
+
+async fn fetch_providers_from_target(
+    target: &DaemonTarget,
+    auth: Option<serde_json::Value>,
+) -> Result<Vec<PaseoProvider>, String> {
+    tokio::time::timeout(Duration::from_secs(30), async move {
+        match target {
+            DaemonTarget::Tcp(addr) => {
+                let stream = tokio::net::TcpStream::connect(addr)
+                    .await
+                    .map_err(|_| PROVIDER_READ_ERROR.to_string())?;
+                fetch_providers_over_ws(&format!("ws://{addr}/ws"), stream, auth).await
+            }
+            #[cfg(unix)]
+            DaemonTarget::Unix(path) => {
+                let stream = tokio::net::UnixStream::connect(path)
+                    .await
+                    .map_err(|_| PROVIDER_READ_ERROR.to_string())?;
+                fetch_providers_over_ws("ws://localhost/ws", stream, auth).await
+            }
+        }
+    })
+    .await
+    .map_err(|_| PROVIDER_READ_ERROR.to_string())?
 }
 
 #[tauri::command]
 pub async fn paseo_providers() -> Result<Vec<PaseoProvider>, String> {
-    let client = provider_client_path()?;
     let mut runtime = read_cli::<PaseoRuntime>(vec!["status".into(), "--json".into()]).await?;
-    // Paseo can exit successfully with partial status when its internal probe times out.
-    for attempt in 1..=2 {
-        if runtime.daemon_node.is_some() {
+    // Paseo can exit successfully with partial status while the daemon is starting.
+    let mut listen = None;
+    for attempt in 0..=2 {
+        listen = runtime
+            .listen
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(String::from);
+        if listen.is_some() || attempt == 2 {
             break;
         }
-        log::warn!("[paseo] Status response missing runtime details; retrying ({attempt}/2).");
+        let retry = attempt + 1;
+        log::warn!("[paseo] Status response missing daemon endpoint; retrying ({retry}/2).");
         tokio::time::sleep(Duration::from_secs(2)).await;
         runtime = read_cli::<PaseoRuntime>(vec!["status".into(), "--json".into()]).await?;
     }
-    let node = runtime
-        .daemon_node
-        .as_ref()
-        .ok_or("Paseo status details are unavailable. Try again shortly.")?;
-    let mut command = process(node);
-    command
-        .env("ELECTRON_RUN_AS_NODE", "1")
-        .args([
-            "--input-type=module",
-            "-e",
-            include_str!("paseo-providers.mjs"),
-        ])
-        .arg(client)
-        .arg(runtime.home);
-    let output = run_process(command, Duration::from_secs(30))
-        .await
-        .map_err(|_| "Could not read Paseo permission modes. Open Paseo and try again.")?;
-    if !output.status.success() {
-        return Err("Could not read Paseo permission modes. Update Paseo and try again.".into());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|_| {
-        "Paseo returned unsupported provider metadata. Update Paseo and try again.".into()
-    })
+    let listen = listen.ok_or("Paseo status details are unavailable. Try again shortly.")?;
+    let target = parse_daemon_target(&listen)?;
+    let env_password = std::env::var("PASEO_PASSWORD").ok();
+    fetch_providers_from_target(&target, daemon_auth(&runtime.home, env_password.as_deref())).await
 }
 
 #[tauri::command]
@@ -446,5 +671,172 @@ async fn execute_paseo(request: PaseoLaunch, app: Option<tauri::AppHandle>) -> P
         }
         Err(false) => result("failed", "Could not start the Paseo CLI. Check the installation."),
         Err(true) => result("unconfirmed", "No confirmed result within the command limits. Check Paseo before sending this request again."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn send_json(ws: &mut WebSocketStream<tokio::net::TcpStream>, value: serde_json::Value) {
+        ws.send(Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    async fn recv_json(ws: &mut WebSocketStream<tokio::net::TcpStream>) -> serde_json::Value {
+        let text = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    async fn spawn_mock_daemon<F, Fut>(handler: F) -> DaemonTarget
+    where
+        F: FnOnce(WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handler(tokio_tungstenite::accept_async(stream).await.unwrap()).await;
+        });
+        parse_daemon_target(&addr.to_string()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn fetches_ready_providers_from_entries_and_compact_snapshots() {
+        let dir =
+            std::env::temp_dir().join(format!("clockalong-paseo-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = "A".repeat(43);
+        std::fs::write(dir.join("local-credential"), format!("{token}\n")).unwrap();
+        let expected_token = token.clone();
+
+        let standard = spawn_mock_daemon(move |mut ws| async move {
+            let hello = recv_json(&mut ws).await;
+            if hello["auth"] != serde_json::json!({ "kind": "localCredential", "token": expected_token }) {
+                send_json(&mut ws, serde_json::json!({ "type": "hello_rejected", "reason": "unauthorized" })).await;
+                return;
+            }
+            let all_providers = hello["capabilities"]["all_providers"] == true;
+            send_json(&mut ws, serde_json::json!({ "type": "session", "message": { "type": "status", "payload": { "status": "server_info" } } })).await;
+
+            let req = recv_json(&mut ws).await;
+            let req_id = req["message"]["requestId"].as_str().unwrap().to_string();
+            send_json(&mut ws, serde_json::json!({ "type": "session", "message": { "type": "providers_snapshot_update", "payload": {} } })).await;
+            send_json(&mut ws, serde_json::json!({ "type": "session", "message": { "type": "get_providers_snapshot_response", "payload": { "requestId": "stale", "entries": [] } } })).await;
+
+            let mut entries = vec![
+                serde_json::json!({ "provider": "codex", "status": "ready", "label": "Codex", "defaultModeId": "auto-review", "modes": [{ "id": "auto", "label": "Default Permissions", "description": "Default flow", "icon": "Shield" }, { "id": "auto-review", "label": "Auto-review" }] }),
+                serde_json::json!({ "provider": "copilot", "enabled": false, "status": "ready", "modes": [] }),
+                serde_json::json!({ "provider": "claude", "enabled": true, "status": "unavailable", "modes": [] }),
+            ];
+            if all_providers {
+                entries.push(serde_json::json!({ "provider": "antigravity", "enabled": true, "status": "ready", "label": "Antigravity", "defaultModeId": "full-access", "modes": [{ "id": "full-access", "label": "Full access" }] }));
+            }
+            send_json(&mut ws, serde_json::json!({
+                "type": "session",
+                "message": { "type": "get_providers_snapshot_response", "payload": { "requestId": req_id, "entries": entries } }
+            })).await;
+        }).await;
+
+        let result = fetch_providers_from_target(&standard, daemon_auth(&dir, None)).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            result.unwrap(),
+            vec![
+                PaseoProvider {
+                    id: "codex".into(),
+                    label: "Codex".into(),
+                    default_mode_id: Some("auto-review".into()),
+                    modes: vec![
+                        PaseoMode {
+                            id: "auto".into(),
+                            label: "Default Permissions".into(),
+                            description: Some("Default flow".into()),
+                        },
+                        PaseoMode {
+                            id: "auto-review".into(),
+                            label: "Auto-review".into(),
+                            description: None,
+                        },
+                    ],
+                },
+                PaseoProvider {
+                    id: "antigravity".into(),
+                    label: "Antigravity".into(),
+                    default_mode_id: Some("full-access".into()),
+                    modes: vec![PaseoMode {
+                        id: "full-access".into(),
+                        label: "Full access".into(),
+                        description: None,
+                    }],
+                },
+            ]
+        );
+
+        let compact = spawn_mock_daemon(|mut ws| async move {
+            let _ = recv_json(&mut ws).await;
+            send_json(&mut ws, serde_json::json!({ "type": "session", "message": { "type": "status", "payload": { "status": "server_info" } } })).await;
+            let req = recv_json(&mut ws).await;
+            let req_id = req["message"]["requestId"].as_str().unwrap().to_string();
+            send_json(&mut ws, serde_json::json!({
+                "type": "session",
+                "message": {
+                    "type": "get_providers_snapshot_response",
+                    "payload": {
+                        "requestId": req_id,
+                        "entries": [],
+                        "compactSnapshot": {
+                            "entries": [{ "provider": "claude", "enabled": true, "status": "ready", "defaultModeId": "auto", "modes": [{ "id": "auto", "label": "Auto mode" }] }],
+                            "thinkingSets": []
+                        }
+                    }
+                }
+            })).await;
+        }).await;
+
+        assert_eq!(
+            fetch_providers_from_target(&compact, None).await.unwrap(),
+            vec![PaseoProvider {
+                id: "claude".into(),
+                label: "claude".into(),
+                default_mode_id: Some("auto".into()),
+                modes: vec![PaseoMode {
+                    id: "auto".into(),
+                    label: "Auto mode".into(),
+                    description: None,
+                }],
+            }]
+        );
+
+        let rejected = spawn_mock_daemon(|mut ws| async move {
+            let _ = recv_json(&mut ws).await;
+            send_json(
+                &mut ws,
+                serde_json::json!({ "type": "hello_rejected", "reason": "incorrect_password" }),
+            )
+            .await;
+        })
+        .await;
+        assert_eq!(
+            fetch_providers_from_target(&rejected, None)
+                .await
+                .unwrap_err(),
+            PROVIDER_READ_ERROR
+        );
+    }
+
+    #[test]
+    fn normalizes_wildcard_listen_addresses() {
+        assert_eq!(
+            parse_daemon_target("0.0.0.0:80").unwrap(),
+            DaemonTarget::Tcp("127.0.0.1:80".into())
+        );
+        assert_eq!(
+            parse_daemon_target("[::]:6767").unwrap(),
+            DaemonTarget::Tcp("[::1]:6767".into())
+        );
     }
 }

@@ -792,6 +792,7 @@ name = "clockalong"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "futures-util",
  "iota_stronghold",
  "log",
  "rand 0.10.1",
@@ -809,6 +810,7 @@ dependencies = [
  "tauri-plugin-stronghold",
  "tauri-plugin-updater",
  "tokio",
+ "tokio-tungstenite",
  "url",
 ]
 
