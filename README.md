@@ -1,5 +1,5 @@
 <h1 align="center">Clockalong</h1>
-<p align="center">Track Clockify time from the work you already have open.</p>
+<p align="center">Clockify time tracking for Linear, GitHub, and coding agents.</p>
 
 <p align="center">
   <img width="240" height="240" alt="Clockalong artwork" src="https://github.com/user-attachments/assets/22e68535-0e6f-49fc-8782-01d5fb33eb0e" />
