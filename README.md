@@ -2,152 +2,144 @@
 <p align="center">Track Clockify time from the work you already have open.</p>
 
 <p align="center">
-  <img width="480" height="480" alt="image" src="https://github.com/user-attachments/assets/22e68535-0e6f-49fc-8782-01d5fb33eb0e" />
+  <img width="240" height="240" alt="Clockalong artwork" src="https://github.com/user-attachments/assets/22e68535-0e6f-49fc-8782-01d5fb33eb0e" />
 </p>
 
-Clockalong is an independent macOS desktop app for people who track time in Clockify while doing work across Linear, GitHub, and ad hoc tasks.
+I built Clockalong because bouncing between Linear, GitHub, client calls, and Clockify was a constant drag on my day. In the age of agentic workflows, starting a timer in the morning and stopping it later doesn't cut it anymore when coding agents are doing part of the work. You want an accurate record of true billable human time without constantly babysitting a web app.
 
-Clockify stays in charge of the time entries. Clockalong gives you a smaller, faster place to start timers, stop timers, add useful context, and review recent work without opening a full project-management app.
+Clockalong is a lightweight macOS companion for Clockify. Clockify stays your system of record for time entries, projects, workspaces, hourly rates, and reports. Clockalong sits beside your work so you can start timers straight from Linear issues, GitHub pull requests, or local presets, clean up messy entries at the end of the month, keep an eye on a Telegram group, trigger local Paseo runs, and hook into your own workflows through a local MCP server. It does not replace Clockify, manage projects, generate invoices, or act as a full Linear, GitHub, or Telegram client.
 
-## What it does
+**Clockalong is independent software and is not affiliated with or endorsed by [Clockify](https://clockify.me) or [CAKE.com](https://cake.com).**
 
-- Connect Clockify with your own API key.
-- Start and stop Clockify timers from Linear issues, GitHub issues and pull requests, or local Quick Timer presets.
-- Build Clockify descriptions from the selected issue, pull request, or preset.
-- Match Clockify entries back to the work they came from.
-- See running timers, recent activity, totals, and estimated value where Clockify has enough data.
-- Review recent Clockify entries and repair overlapping completed entries.
-- Keep recently tracked non-terminal Linear work near the top under relevance sorting.
-- Filter GitHub dashboard work by multiple authors or temporarily show all synced work.
-- Keep provider credentials in native secure storage instead of browser local storage.
+![Clockalong dashboard showing Clockify totals, Quick Timers, GitHub pull requests, Linear issues, and Telegram notifications in light and dark themes](.github/assets/readme/hero.jpg)
 
-## Integrations
+## Features
 
-- Clockify is required and keeps the actual time entries.
-- Linear can show assigned issues and start issue-based timers.
-- GitHub can show selected repositories, issues, and pull requests, with persisted multi-author dashboard filtering.
-- Telegram is optional. Settings supports QR login, saved sessions, and one connected group. Local agents can list its destinations and send text or files through MCP. A persistent feed shows messages from other accounts until manually cleared. There is no chat interface.
-- Quick Timers are local presets for reusable timers that are not tied to another app.
+### Track time from Linear issues
 
-## Authentication
+Pull your open assigned Linear issues into the dashboard so you can start tracking straight from the work in front of you.
 
-Clockalong uses user-owned credentials:
+- **One-click timers:** Start and stop a Clockify timer from any open issue using your active project and billable setting.
+- **Customizable descriptions:** Format Clockify descriptions from your own Linear template in Settings, with an internal marker that keeps entries matched to their issue.
+- **Tracked totals at a glance:** See total time, estimated value, and last activity right on each row.
+- **Smart sorting:** Keep the active timer and recently tracked issues at the top with relevance sorting, or sort by status, dates, or title.
+- **Completed time and history:** Right-click to log completed time without interrupting a running timer, or toggle closed issues to review past totals.
 
-- Clockify connects with a Clockify API key.
-- Linear connects through OAuth with PKCE.
-- GitHub connects with a fine-grained personal access token.
-- Telegram connects from the sign-in screen or Settings by scanning a QR code with an existing account in the official Telegram phone app. Group selection is in Settings. Telegram account connection, saved sessions, and MCP tools work independently of Clockify authentication.
+|                                     Assigned issues                                     |                                      Add completed time                                      |                                          Linear settings                                           |
+| :-------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------: |
+| ![Linear assigned issues with an active timer](.github/assets/readme/linear-issues.jpg) | ![Right-click Add Time dialog for a Linear issue](.github/assets/readme/linear-add-time.jpg) | ![Linear sync, sort, and description template settings](.github/assets/readme/linear-settings.jpg) |
 
-Clockalong stores long-lived credentials in native secure storage. It only pulls out a working credential when it needs to talk to a connected service.
+### Track time from GitHub pull requests
 
-## Status
+Follow open pull requests from the repositories you choose without turning Clockalong into a repository manager.
 
-Clockalong is currently focused on personal time tracking and billing review:
+- **One-click timers:** Start and stop a Clockify timer straight from any open pull request across your selected repositories.
+- **Automatic matching:** Build Clockify descriptions from your GitHub template so tracked time and estimated value stay tied to a pull request even after it closes.
+- **Flexible filtering:** Combine filters for multiple authors, repository labels, and direct mentions or review requests, or toggle everything on for the current session.
+- **Manual entries and closed review:** Right-click open pull requests to add completed time directly, or switch to closed pull requests to inspect tracked totals.
 
-- Fast timer control from the work sources you already use.
-- Descriptions that make Clockify entries easier to review later.
-- Recent-entry review and repair tools.
-- Local dashboard caches so the app can stay quick.
+|                                                 Pull requests                                                 |                              Filter by author                               |
+| :-----------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------: |
+| ![GitHub pull requests across active repositories with an active timer](.github/assets/readme/github-prs.jpg) | ![GitHub Filter by author dialog](.github/assets/readme/github-authors.jpg) |
 
-It is not intended to replace Clockify, manage projects, generate invoices, or become a full Linear or GitHub client.
+|                              Filter by label                              |                                                  GitHub settings                                                  |
+| :-----------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------: |
+| ![GitHub Filter by label dialog](.github/assets/readme/github-labels.jpg) | ![GitHub repository, sync interval, and description template settings](.github/assets/readme/github-settings.jpg) |
 
-Clockalong is not affiliated with or endorsed by Clockify or CAKE.com.
+### Reuse Quick Timers for ad hoc work
+
+Some work never gets a ticket or pull request. Quick Timers give you reusable local presets with no Linear or GitHub connection required.
+
+- **Custom presets:** Save reusable cards with your own description templates, fillable fields, and optional icons.
+- **Fast repeat runs:** Each preset remembers the last values you entered so starting a recurring call or review takes a couple of clicks.
+- **Background time logging:** Right-click any preset to record completed time without touching a running timer.
+
+|                                                   Presets grid                                                   |                                           Start with template fields                                            |                                               Edit preset & SVG icon                                                |
+| :--------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------: |
+| ![Quick Timers grid with 15 presets and an active Eval Sweep timer](.github/assets/readme/quick-timers-grid.jpg) | ![Quick Timer start dialog pre-filled with template field values](.github/assets/readme/quick-timers-start.jpg) | ![Edit Quick Timer dialog with template variables and SVG icon markup](.github/assets/readme/quick-timers-edit.jpg) |
+
+### Review totals and clean up messy entries
+
+Keep a live view of your Clockify activity and fix common month-end tracking headaches before you bill.
+
+- **Live summary:** Track your active stopwatch alongside Today, Week, and Month totals and rate-based estimated value.
+- **Entry management:** Resume recent entries with their original details, edit times or duration, or delete mistakes from the dashboard.
+- **Overlap repair:** Move overlapping completed entries in the current month forward in one click while keeping every entry's duration intact.
+- **Entry collapse:** Automated MCP workflows and rapid context switches can leave behind a trail of tiny, noisy entries. Collapse merges matching short entries from the current month into single entries, with invoice protection on by default so invoiced entries stay untouched.
+
+|                                                               Totals & recent entries                                                                |                                                         Clockify settings                                                          |
+| :--------------------------------------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------------: |
+| ![Clockify widget expanded to show recent entries, project override, Collapse entries, and Fix overlaps](.github/assets/readme/clockify-entries.jpg) | ![Clockify settings for sync interval, entry collapse, default project, and billable](.github/assets/readme/clockify-settings.jpg) |
+
+### Watch a Telegram group
+
+Keep a quiet feed of messages from one Telegram group without opening a chat app. Works independently of Clockify sign-in.
+
+- **Focused message feed:** See incoming messages from other people across all topics with sender, reply context, direct links, and a zoomable image lightbox.
+- **Simple triage:** Clear cards once you have handled them, or snooze the feed temporarily when you need uninterrupted focus.
+
+|                                                                Message feed                                                                |                                       Telegram settings                                       |
+| :----------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------: |
+| ![Telegram notification feed with edited message, quoted reply, photo album, and file attachment](.github/assets/readme/telegram-feed.jpg) | ![Telegram connection and linked group settings](.github/assets/readme/telegram-settings.jpg) |
+
+### Trigger Paseo workflows
+
+Connect your local Paseo installation to launch coding-agent runs automatically when incoming Telegram messages match a rule you define.
+
+- **Flexible matching:** Set up triggers with optional markers and capture patterns to pull details straight into your prompt template.
+- **Safe testing:** Preview rendered prompts against sample text and confirm a manual test run before turning a trigger on.
+- **Controlled launches:** Choose the Paseo project, provider, model, thinking effort, and permission mode for each trigger.
+
+|                                           Triggers in Settings                                           |                                                        Matching rules & flags                                                        |
+| :------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------: |
+| ![Paseo daemon connection and configured triggers in Settings](.github/assets/readme/paseo-triggers.jpg) | ![Paseo Edit trigger dialog showing name, source, marker, regex pattern, and flags](.github/assets/readme/paseo-editor-matching.jpg) |
+
+|                                                                           Captures, agent & prompt                                                                           |                                                        Sample match & preview                                                         |
+| :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------: |
+| ![Paseo Edit trigger dialog showing capture token mapping, project, provider, model, thinking effort, permissions, and prompt](.github/assets/readme/paseo-editor-agent.jpg) | ![Paseo Edit trigger dialog showing prompt tokens and matched sample message preview](.github/assets/readme/paseo-editor-preview.jpg) |
+
+### Connect your own workflows with local MCP
+
+Enable the optional local MCP server to expose Clockalong's tracking tools to your own scripts and agentic workflows, so you can customize when and how timers start and stop to capture true billable human time.
+
+- **Built-in setup helpers:** Turn the server on in App settings to see its local port and copy registration commands for Claude Code and Codex.
+- **Tracking and cleanup tools:** List open trackable work, start or stop timers, log completed time, check status, and trigger current-month overlap repair or entry collapse.
+- **Non-disruptive timers:** Automation hooks can start and stop timers without cutting off or overwriting whatever you are actively tracking, and overlap repair keeps your timesheet clean before billing.
+- **Telegram sending:** Post status updates or local file attachments (up to 20 MiB) to your connected Telegram group.
+
+### Other features
+
+Handy quality-of-life controls built into Settings and the desktop shell.
+
+- **Menu-bar control:** Turn on the optional macOS menu-bar item to check and control timers even when the main window is hidden.
+- **Settings backup:** Export and import your Quick Timers and app settings when you move to a new Mac.
+- **Themes:** Switch between bundled light and dark themes from the header or Settings.
+
+## Getting started
+
+Download the signed, notarized Apple Silicon `.dmg` from [GitHub Releases](https://github.com/mnbny/clockalong/releases), drag Clockalong to Applications, and open it.
+
+First launch walks you through connecting your accounts. Only Clockify is required; everything else is optional and stays in native secure storage on your Mac.
+
+- **Clockify (required):** Paste an API key from [Clockify API key settings](https://app.clockify.me/manage-api-keys).
+- **Linear (optional):** Authorize read access in your browser through OAuth.
+- **GitHub (optional):** Paste a [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) with read access to `Metadata`, `Issues`, and `Pull requests`, then pick your repositories in Settings.
+- **Telegram (optional):** Scan the QR code with the official Telegram mobile app, then paste your group's invite link in Settings.
 
 ## Development
 
-Requirements:
-
-- Node.js 26.11.1 or newer
-- pnpm 12.11.2 or newer
-- Rust 1.99.0 or newer
-
-The exact tool versions are pinned in `.tool-versions`; `packageManager` also pins pnpm.
-
-Install dependencies:
-
 ```sh
-pnpm install
+git clone https://github.com/mnbny/clockalong.git
+cd clockalong
+pnpm install              # install dependencies
+scripts/worktree-setup.sh # or set up a new Git worktree
+pnpm run worktree:run     # launch the Tauri desktop app
+pnpm validate             # format, lint, and typecheck
+pnpm test                 # JavaScript/TypeScript tests
+pnpm test:rust            # Rust tests
 ```
 
-To prepare a new worktree with asdf, install the plugins listed in `.tool-versions`, then run:
-
-```sh
-scripts/worktree-setup.sh
-```
-
-This installs the toolchain and dependencies, copies missing base, development, and production env files from the primary Git worktree, and prebuilds the Rust backend. Existing local files are preserved. After pnpm is available, `pnpm run worktree:setup` runs the same setup.
-
-Run the frontend dev server:
-
-```sh
-pnpm dev
-```
-
-Run the Tauri app:
-
-```sh
-pnpm run worktree:run
-```
-
-The runner accepts `WORKTREE_PORT`, `PASEO_PORT`, `CONDUCTOR_PORT`, `PASEO_WORKTREE_PORT`, or `PORT`, in that order, and defaults to `1420`. It forwards extra arguments to `tauri dev`. Both scripts work from Paseo, Conductor, or a terminal.
-
-### Provider app configuration
-
-Register Telegram at <https://my.telegram.org/apps> and use the client ID from your Linear OAuth application. For development, create the local configuration file once:
-
-```sh
-cp -n .env.development.example .env.development.local
-```
-
-Fill in the three blank values in `.env.development.local`, then use the normal Paseo Run action or `pnpm run worktree:run`. Both start the launcher, which loads the local values for Cargo automatically. Restart the app after changing them. Existing local files are preserved and ignored by Git.
-
-The launcher uses Vite's standard development precedence: exported environment values, `.env.development.local`, `.env.development`, `.env.local`, then `.env`. It forwards only `CLOCKALONG_` values loaded from those files; the child still inherits the normal process environment. Direct `pnpm tauri dev` bypasses this launcher and does not load these files for Cargo.
-
-For releases, create the production configuration file once:
-
-```sh
-cp -n .env.production.example .env.production.local
-```
-
-Fill in the provider app values, Apple notarization fields, signing identity, and updater key path. The file supports quoted values with spaces and `$HOME` expansion. Private key files stay at their specified paths; the launcher does not read their contents.
-
-Then use `pnpm release:mac` or `pnpm release:github` normally. Both load Vite production env files, with this precedence: exported environment values, `.env.production.local`, `.env.production`, `.env.local`, then `.env`. File-loaded values are limited to `CLOCKALONG_`, `APPLE_`, and `TAURI_SIGNING_` prefixes. Development env files are not loaded. CLI arguments and piped GitHub release notes pass through unchanged.
-
-Direct `pnpm tauri build` or direct shell-script invocation bypasses this launcher and requires exported values. The existing signing, notarization, and publishing flows remain unchanged.
-
-Cargo embeds provider app values in the native app and rebuilds when they change. Packaged apps launched from Finder need no environment variables. The bundled app values remain extractable; local configuration keeps them out of source, not out of the distributed app. Do not use `VITE_*` variables for this configuration.
-
-Linear uses PKCE without a client secret. Keep its existing registered callback URLs: `http://localhost:53682/oauth/linear/callback`, `http://localhost:53683/oauth/linear/callback`, and `http://localhost:53684/oauth/linear/callback`. The existing `CLOCKALONG_LINEAR_REDIRECT_URI` override remains available for another registered URL.
-
-Missing Telegram configuration disables its Connect button. Missing Linear configuration produces a clear connection error and leaves saved tokens untouched; startup does not refresh or schedule retries until the app is rebuilt with its client ID. Clockify remains the only required connection. Users authorize their own provider accounts and do not supply these app credentials.
-
-Run only one Telegram-enabled Clockalong instance. Fully restart the app during Telegram auth development. Sharing a session between live instances can invalidate it. Sessions stay in native Stronghold storage; the client uses memory storage. Disconnect removes the local session first and attempts remote logout. If remote logout fails, terminate Clockalong from Telegram's Devices settings.
-
-Run lifecycle checks without credentials: `pnpm test telegram/session`. A configured app and an authorized test account are required to verify QR scanning, two-step verification, and restart restore against Telegram.
-
-Run formatting, linting, and type checks:
-
-```sh
-pnpm validate
-```
-
-Run tests separately from validation:
-
-```sh
-pnpm test
-pnpm test:rust
-```
-
-JavaScript and TypeScript tests use Vitest and live in `.tools/tests/`, grouped by feature. To run one group, use a path filter such as `pnpm test telegram`. Rust tests use Cargo and can stay beside their modules. Type checking includes the TypeScript tests; validation does not execute either suite.
-
-Typecheck only:
-
-```sh
-pnpm validate:typecheck
-```
-
-Build the frontend:
-
-```sh
-pnpm build
-```
+- **Toolchain:** Pinned in [.tool-versions](./.tool-versions) (Node.js 26.11.1, pnpm 12.11.2, Rust 1.99.0).
+- **Local provider config:** Copy `.env.development.example` to `.env.development.local` to test Linear OAuth and Telegram locally (run only one Telegram-enabled instance at a time).
+- **Releases:** Managed through the repository's `distribution.*` tokens in [woof.config.json](./woof.config.json) using local woof secrets.
+- **Technical docs:** Architecture and domain documentation live in [.agents/docs/index.md](./.agents/docs/index.md).

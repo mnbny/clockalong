@@ -4,6 +4,8 @@ Read [.agents/docs/index.md](./.agents/docs/index.md).
 
 After a feature or change is complete, use the woof token `code.workflows.living_docs` to update the living documentation. Do this during verification or before a commit. Do not update the documentation before the change is complete.
 
+When a change affects user-facing features, setup, or development workflow, use the woof token `writing.readme` to update [README.md](./README.md).
+
 Keep research documents in `.agents/research/`. This directory is gitignored. Never stage or commit research documents.
 
 ## Run Validations Smartly
