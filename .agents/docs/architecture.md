@@ -48,4 +48,6 @@ The project pins Node.js, pnpm, and Rust. Worktree setup installs dependencies, 
 
 The worktree launcher selects a development port and loads Vite development configuration for the native child. Exported environment values take precedence. Direct Tauri invocation bypasses this configuration loading.
 
-Release tooling uses production configuration separately. Signing and publishing belong to the distribution domain.
+Release tooling uses repository woof tokens and local woof secrets separately from development configuration. Signing and publishing belong to the distribution domain.
+
+README screenshots run deterministically against mocked native bridges and provider responses without live accounts.

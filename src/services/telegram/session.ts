@@ -5,6 +5,7 @@ import { BaseTelegramClient, MemoryStorage, tl } from '@mtcute/web'
 import { getMe, logOut, signInQr } from '@mtcute/web/methods.js'
 import { isTauri } from '@tauri-apps/api/core'
 
+import { Consts } from '../../lib/consts'
 import { auth } from '../tauri/auth-client'
 import { telegramGroup } from '../tauri/telegram-group-client'
 import { TelegramChat } from './chat'
@@ -94,6 +95,13 @@ export class TelegramSession {
 
   async restore() {
     if (this.operation !== 'idle') return
+    if (Consts.dev && (globalThis as { __CLOCKALONG_MOCK_TELEGRAM__?: boolean }).__CLOCKALONG_MOCK_TELEGRAM__) {
+      const saved = await telegramGroup.read()
+      this.savedGroup = saved
+      this.accountId = saved?.accountId ?? null
+      this.onGroup(saved ? { group: groupIdentity(saved), status: 'connected' } : { group: null, status: 'none' })
+      return
+    }
     this.setOperation('restoring')
     const attempt = (this.attempt = new AbortController())
     let committed = false
