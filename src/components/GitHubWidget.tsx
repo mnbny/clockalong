@@ -117,11 +117,23 @@ const githubWorkItemColumns: Array<ColumnDef<GithubWorkItemWithTracking>> = [
   {
     accessorKey: 'title',
     header: 'Pull request',
-    cell: info => (
-      <span className="block min-w-0 truncate font-medium" title={info.getValue<string>()}>
-        {info.getValue<string>()}
-      </span>
-    ),
+    cell: info => {
+      const title = info.getValue<string>()
+      const workItem = info.row.original
+
+      return (
+        <div className="flex min-w-0 items-center gap-2">
+          {!!workItem.draft && (
+            <span className="badge badge-ghost badge-sm bg-base-content/10 text-base-content/70 border-base-content/15 shrink-0 whitespace-nowrap">
+              Draft
+            </span>
+          )}
+          <span className="min-w-0 truncate font-medium" title={title}>
+            {title}
+          </span>
+        </div>
+      )
+    },
   },
   {
     accessorKey: 'lastTrackedAt',

@@ -24,7 +24,7 @@ Show all bypasses author, label, and Mentions filters for the current session.
 
 Show Closed replaces the list with closed pull requests from the selected repositories for the current session. Closed pull requests load directly from GitHub in pages of 15, ordered by most recent update, and the app does not save them. Open-view filters hide while Show Closed is active. Closed pull requests are not billable, so closed rows show Clockify tracked time and value but offer no timer or completed-time controls.
 
-Rows show pull-request context, tracked time, and rate-derived value. On open pull requests, users can start or stop a timer, add completed time, or open the pull request in GitHub.
+Rows show pull-request context, tracked time, and rate-derived value. Draft pull requests display a Draft badge beside the title. On open pull requests, users can start or stop a timer, add completed time, or open the pull request in GitHub.
 
 ## Entry descriptions
 

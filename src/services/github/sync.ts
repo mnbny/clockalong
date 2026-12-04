@@ -43,6 +43,7 @@ export type GithubPullRequestWorkItem = {
   author: string | null
   authorAvatarUrl: string | null
   baseBranch: string
+  draft?: boolean
   headBranch: string
   id: string
   involvementReasons?: GithubWorkItemInvolvementReason[]
@@ -726,6 +727,7 @@ function toSyncedGithubPullRequest({
     author: pullRequest.user?.login ?? null,
     authorAvatarUrl: pullRequest.user?.avatar_url ?? null,
     baseBranch: pullRequest.base.ref,
+    draft: pullRequest.draft === true,
     headBranch: pullRequest.head.ref,
     id: getGithubWorkItemId(repository.fullName, 'pullRequest', pullRequest.number),
     involvementReasons,

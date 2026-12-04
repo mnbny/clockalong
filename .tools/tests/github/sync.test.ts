@@ -10,6 +10,7 @@ import {
   fetchClosedGithubPullRequestsPage,
   githubWorkItemSyncQueryOptions,
   syncGithubWorkItems,
+  toClosedGithubWorkItem,
 } from '../../../src/services/github/sync'
 import { githubWorkItemCache } from '../../../src/services/github/work-item-cache'
 
@@ -48,6 +49,7 @@ function makeRepo(name: string, id = 1): GithubSelectedRepository {
 function makeApiPr(
   number: number,
   overrides: Partial<{
+    draft: boolean
     labels: Array<string | { name: string }>
     requested_reviewers: Array<{ id?: number; login?: string } | null>
     requested_teams: Array<{ slug: string }>
@@ -127,9 +129,9 @@ test('101-PR multi-page scan reconciles missing PRs, detects direct review reque
   github.getAuthenticated.mockResolvedValue({ data: viewer })
   const page1Prs = Array.from({ length: 100 }, (_, index) => {
     const number = index + 1
-    if (number === 1) return makeApiPr(1, { requested_reviewers: [{ id: 42, login: 'renamed' }] })
+    if (number === 1) return makeApiPr(1, { draft: true, requested_reviewers: [{ id: 42, login: 'renamed' }] })
     if (number === 2) return makeApiPr(2, { requested_reviewers: [{ id: 99, login: 'VIEWER' }] })
-    if (number === 3) return makeApiPr(3, { requested_teams: [{ slug: 'core' }] })
+    if (number === 3) return makeApiPr(3, { draft: false, requested_teams: [{ slug: 'core' }] })
     return makeApiPr(number)
   })
   github.listPulls.mockResolvedValue({
@@ -166,8 +168,11 @@ test('101-PR multi-page scan reconciles missing PRs, detects direct review reque
     'reviewRequested',
     'mentioned',
   ])
+  expect((await db.githubWorkItems.get('owner/repo:pullRequest:1'))?.draft).toBe(true)
   expect((await db.githubWorkItems.get('owner/repo:pullRequest:2'))?.involvementReasons).toEqual(['reviewRequested'])
+  expect((await db.githubWorkItems.get('owner/repo:pullRequest:2'))?.draft).toBe(false)
   expect((await db.githubWorkItems.get('owner/repo:pullRequest:3'))?.involvementReasons).toEqual([])
+  expect((await db.githubWorkItems.get('owner/repo:pullRequest:3'))?.draft).toBe(false)
   expect((await db.githubWorkItems.get('owner/repo:pullRequest:105'))?.involvementReasons).toEqual(['mentioned'])
   expect(await db.githubWorkItems.get('owner/repo:pullRequest:102')).toBeUndefined()
   expect(await db.githubWorkItems.get('owner/repo:pullRequest:103')).toBeUndefined()
@@ -236,6 +241,7 @@ test('closed PR pagination buffers and merges newest 15 across multiple repos wi
   const alphaPage1 = Array.from({ length: 15 }, (_, i) => {
     const rank = 40 - i * 2 // 40, 38, ..., 12
     return makeApiPr(rank, {
+      draft: rank === 40,
       state: 'closed',
       title: `A-${rank}`,
       updated_at: `2026-01-01T00:${String(rank).padStart(2, '0')}:00Z`,
@@ -282,6 +288,8 @@ test('closed PR pagination buffers and merges newest 15 across multiple repos wi
     'A-26',
   ])
   expect(merged1.nextPageParam).toBeDefined()
+  expect(toClosedGithubWorkItem(merged1.items[0]).draft).toBe(true)
+  expect(toClosedGithubWorkItem(merged1.items[1]).draft).toBe(false)
 
   const merged2 = await fetchClosedGithubPullRequestsPage({
     pageParam: merged1.nextPageParam!,
