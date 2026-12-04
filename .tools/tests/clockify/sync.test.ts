@@ -11,7 +11,6 @@ import {
   syncClockifyEntries,
 } from '../../../src/services/clockify/sync'
 import { db } from '../../../src/services/db'
-import { storage } from '../../../src/services/storage/config'
 
 const scope = { userId: 'user', workspaceId: 'workspace' }
 function entry(id: string | undefined, overrides: Partial<TimeEntryWithRatesDtoV1> = {}): TimeEntryWithRatesDtoV1 {
@@ -44,9 +43,6 @@ afterEach(async () => {
 
 test('changing the selected account while a fetch is in flight prevents the old result from being stored', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {})
-  vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'clockifyEntrySyncDays' ? 5 : storage.config[key].default,
-  )
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user', activeWorkspace: 'workspace' })
   queryClient.setQueryData(queryKeys.clockify.workspaces, [{ id: 'workspace' }, { id: 'new-workspace' }])
   let release!: (rows: TimeEntryWithRatesDtoV1[]) => void
@@ -67,9 +63,6 @@ test('changing the selected account while a fetch is in flight prevents the old 
 
 test('a full paginated sync commits compact rows and preserves entries inserted during pagination', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {})
-  vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'clockifyEntrySyncDays' ? 5 : storage.config[key].default,
-  )
   await store(entry('stale'))
   await cacheClockifyEntryResult(entry('other', { userId: 'other', workspaceId: 'other-workspace' }))
   const firstPage = Array.from({ length: 100 }, (_, i) => ({
@@ -96,7 +89,6 @@ test('sync paginates invoiced IDs for the same user and local date range and ret
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-11-08T20:00:00Z'))
   vi.spyOn(console, 'info').mockImplementation(() => {})
-  vi.spyOn(storage, 'get').mockImplementation(async key => storage.config[key].default)
   const start = new Date('2026-11-01T07:00:00Z')
   queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: 'user', settings: { timeZone: 'America/Los_Angeles' } })
   const completed = { start: '2026-11-02T18:00:00Z', end: '2026-11-02T18:00:05Z' }
@@ -147,7 +139,6 @@ test('sync paginates invoiced IDs for the same user and local date range and ret
 test('failed or malformed invoice pages leave statuses unknown while completing the entry sync', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
-  vi.spyOn(storage, 'get').mockImplementation(async key => storage.config[key].default)
   const original = entry('original')
   await clockifyEntryCache.upsert({ ...original, invoiced: false }, scope)
   vi.spyOn(clockify, 'getTimeEntries').mockResolvedValue([original])
@@ -167,9 +158,6 @@ test('failed or malformed invoice pages leave statuses unknown while completing 
 
 test('a direct edit made while a page is in flight is neither deleted nor overwritten', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {})
-  vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'clockifyEntrySyncDays' ? 5 : storage.config[key].default,
-  )
   await store(entry('omitted', { description: 'before' }))
   await store(entry('returned', { description: 'before' }))
   let release!: (rows: TimeEntryWithRatesDtoV1[]) => void

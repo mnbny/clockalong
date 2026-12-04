@@ -9,14 +9,13 @@ import { useAppAuth } from '../../hooks/useAppAuth'
 import { queryClient, queryKeys } from '../../lib/query-client'
 import { getErrorMessage } from '../../utils/errors'
 import { parseInternalRefs } from '../../utils/templates'
-import { storage } from '../storage/config'
 import { useStorage } from '../storage/useStorage'
 import { clockify } from './client'
 import { clockifyEntryCache } from './entry-cache'
 import { getInvoicedClockifyEntryIds } from './invoicing'
 import { formatClockifyEntryFilterDate } from './ranges'
 import {
-  type ClockifyEntrySyncDaysOption,
+  clockifyEntrySyncDays,
   type ClockifyEntrySyncIntervalOption,
   getClockifyEntrySyncIntervalMilliseconds,
 } from './sync-settings'
@@ -144,8 +143,7 @@ export async function syncClockifyEntries({ userId, workspaceId, start: requeste
   const generation = clockifyEntryCache.beginSync()
   const now = new Date()
   const initialRevision = await clockifyEntryCache.getRevision()
-  const syncDays = await storage.get('clockifyEntrySyncDays')
-  const startDate = requestedStart ?? getClockifyEntrySyncStart(syncDays, now)
+  const startDate = requestedStart ?? getClockifyEntrySyncStart(clockifyEntrySyncDays, now)
   const start = startDate.toISOString()
   const timeZone = queryClient.getQueryData<UserDtoV1>(queryKeys.clockify.loggedUser)?.settings?.timeZone
   const queryStart = formatClockifyEntryFilterDate(startDate, timeZone)
@@ -165,7 +163,7 @@ export async function syncClockifyEntries({ userId, workspaceId, start: requeste
 
   clockifySyncLog('entry sync start', {
     start,
-    syncDays,
+    syncDays: clockifyEntrySyncDays,
     syncedAt,
     userId,
     workspaceId,
@@ -298,7 +296,7 @@ export async function cacheClockifyEntryResult(
   return result.stored > 0
 }
 
-function getClockifyEntrySyncStart(days: ClockifyEntrySyncDaysOption, now: Date) {
+function getClockifyEntrySyncStart(days: number, now: Date) {
   const start = new Date(now)
   start.setDate(start.getDate() - days)
   return start

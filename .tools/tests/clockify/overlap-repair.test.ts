@@ -9,11 +9,10 @@ import { fixClockifyMonthOverlaps } from '../../../src/services/clockify/overlap
 import { hasCompletedClockifyTimeEntryOverlap } from '../../../src/services/clockify/overlaps'
 import { syncClockifyEntries } from '../../../src/services/clockify/sync'
 import { db } from '../../../src/services/db'
-import { storage } from '../../../src/services/storage/config'
 
 const scope = { userId: 'user', workspaceId: 'workspace' }
 
-function entry(id: string, start = '2026-10-02T12:00:00Z', end = '2026-10-02T13:00:00Z'): TimeEntryDtoV1 {
+function entry(id: string, start = '2026-10-01T12:00:00Z', end = '2026-10-01T13:00:00Z'): TimeEntryDtoV1 {
   return {
     ...scope,
     id,
@@ -54,9 +53,6 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-10-31T18:00:00Z'))
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(clockifyReports, 'generateDetailedReport').mockImplementation(async () => ({ totals: [], timeentries: [] }))
-  vi.spyOn(storage, 'get').mockImplementation(async key =>
-    key === 'clockifyEntrySyncDays' ? 5 : storage.config[key].default,
-  )
   queryClient.setQueryData(queryKeys.clockify.loggedUser, {
     id: 'user',
     activeWorkspace: 'workspace',
@@ -72,7 +68,7 @@ afterEach(async () => {
   await clockifyEntryCache.clear()
 })
 
-test('repair scopes to the current month, ignores running entries, and refreshes the whole month despite a five-day sync window', async () => {
+test('repair scopes to the current month, ignores running entries, and refreshes the whole month despite a 30-day sync window', async () => {
   await clockifyEntryCache.upsert(entry('prior-month', '2026-09-30T10:00:00Z', '2026-09-30T11:00:00Z'), scope)
   const fixture = await server([
     entry('first'),
@@ -85,16 +81,16 @@ test('repair scopes to the current month, ignores running entries, and refreshes
 
   await expect(fixClockifyMonthOverlaps(scope, 'UTC')).resolves.toEqual({ updatedCount: 1, refreshFailed: false })
   expect(fixture.entries.get('overlap')?.timeInterval).toEqual({
-    start: '2026-10-02T13:00:00.000Z',
-    end: '2026-10-02T14:00:00.000Z',
+    start: '2026-10-01T13:00:00.000Z',
+    end: '2026-10-01T14:00:00.000Z',
   })
   expect(fixture.entries.get('future-overlap')?.timeInterval).toEqual({
     start: '2026-11-01T12:00:00Z',
     end: '2026-11-01T13:00:00Z',
   })
   expect((await db.clockifyEntries.get(['user', 'workspace', 'overlap']))?.entry.timeInterval).toEqual({
-    start: '2026-10-02T13:00:00.000Z',
-    end: '2026-10-02T14:00:00.000Z',
+    start: '2026-10-01T13:00:00.000Z',
+    end: '2026-10-01T14:00:00.000Z',
   })
   expect(await db.clockifyEntries.get(['user', 'workspace', 'prior-month'])).toBeDefined()
 })

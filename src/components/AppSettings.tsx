@@ -34,7 +34,6 @@ const settingsBackupKeys = [
   'clockifyOverrideProjectVisibility',
   'clockifyDescriptionTemplate',
   'clockifyDescriptionTemplateFallback',
-  'clockifyEntrySyncDays',
   'clockifyEntrySyncInterval',
   'clockifyCollapseThresholdMinutes',
   'clockifyCollapseChunkMinutes',
@@ -260,9 +259,9 @@ export function AppSettings() {
               </div>
 
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                {mcpServerStatus.value.running && mcpServerStatus.value.port ? (
+                {mcpServerStatus.value.running && !!mcpServerStatus.value.port && (
                   <code className="bg-base-200 rounded px-2 py-1 text-xs">Port {mcpServerStatus.value.port}</code>
-                ) : null}
+                )}
                 <button
                   className="btn btn-outline btn-primary btn-sm"
                   type="button"
@@ -488,7 +487,7 @@ function AppUpdatesControl() {
           Check
         </button>
 
-        {availableUpdate && !installed ? (
+        {!!availableUpdate && !installed && (
           <button
             className="btn btn-outline btn-primary btn-sm"
             type="button"
@@ -497,9 +496,9 @@ function AppUpdatesControl() {
             {installing ? <span className="loading loading-spinner loading-xs" /> : <IconDownload className="size-4" />}
             Install
           </button>
-        ) : null}
+        )}
 
-        {installed ? (
+        {installed && (
           <button
             className="btn btn-outline btn-primary btn-sm"
             type="button"
@@ -509,31 +508,31 @@ function AppUpdatesControl() {
             <IconRefresh className="size-4" />
             Restart
           </button>
-        ) : null}
+        )}
       </div>
 
-      {availableUpdate ? (
+      {!!availableUpdate && (
         <div className="bg-base-200 rounded-box min-w-0 p-3">
           <div className="text-sm leading-6 font-medium">Clockalong {availableUpdate.version}</div>
-          {availableUpdate.body ? (
+          {!!availableUpdate.body && (
             <div className="text-base-content/70 overflow-wrap-anywhere mt-1 text-xs leading-5 whitespace-pre-wrap">
               {availableUpdate.body}
             </div>
-          ) : null}
-          {availableUpdate.date ? (
+          )}
+          {!!availableUpdate.date && (
             <div className="text-base-content/60 mt-2 text-xs leading-5">
               Published {new Date(availableUpdate.date).toLocaleString()}
             </div>
-          ) : null}
+          )}
         </div>
-      ) : null}
+      )}
 
-      {progress ? (
+      {!!progress && (
         <div className="flex w-full max-w-sm flex-col gap-1">
           <progress className="progress progress-primary w-full" value={progressPercent ?? 0} max={100} />
           <div className="text-base-content/60 text-xs leading-5">{formatUpdateProgress(progress)}</div>
         </div>
-      ) : null}
+      )}
     </div>
   )
 }

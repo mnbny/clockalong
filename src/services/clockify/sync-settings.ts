@@ -1,15 +1,9 @@
-export const clockifyEntrySyncDaysOptions = [5, 15, 30] as const
+export const clockifyEntrySyncDays = 30
 export const clockifyEntrySyncIntervalOptions = ['manual', '5m', '15m', '30m', '1h'] as const
 
-export type ClockifyEntrySyncDaysOption = (typeof clockifyEntrySyncDaysOptions)[number]
 export type ClockifyEntrySyncIntervalOption = (typeof clockifyEntrySyncIntervalOptions)[number]
 
-export const defaultClockifyEntrySyncDays: ClockifyEntrySyncDaysOption = 30
 export const defaultClockifyEntrySyncInterval: ClockifyEntrySyncIntervalOption = '30m'
-
-export function getClockifyEntrySyncDaysLabel(option: ClockifyEntrySyncDaysOption) {
-  return `${option} days`
-}
 
 export function getClockifyEntrySyncIntervalLabel(option: ClockifyEntrySyncIntervalOption) {
   switch (option) {

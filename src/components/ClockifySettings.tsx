@@ -4,11 +4,8 @@ import { useEffect, useMemo } from 'react'
 import { queryKeys } from '../lib/query-client'
 import { clockify } from '../services/clockify/client'
 import {
-  type ClockifyEntrySyncDaysOption,
-  clockifyEntrySyncDaysOptions,
   type ClockifyEntrySyncIntervalOption,
   clockifyEntrySyncIntervalOptions,
-  getClockifyEntrySyncDaysLabel,
   getClockifyEntrySyncIntervalLabel,
 } from '../services/clockify/sync-settings'
 import { selectClockifyWorkspace } from '../services/clockify/workspaces'
@@ -21,7 +18,6 @@ export function ClockifySettings() {
   const [clockifyOverrideProjectVisibility, setClockifyOverrideProjectVisibility] = useStorage(
     'clockifyOverrideProjectVisibility',
   )
-  const [clockifyEntrySyncDays, setClockifyEntrySyncDays] = useStorage('clockifyEntrySyncDays')
   const [clockifyEntrySyncInterval, setClockifyEntrySyncInterval] = useStorage('clockifyEntrySyncInterval')
   const [collapseThreshold, setCollapseThreshold] = useStorage('clockifyCollapseThresholdMinutes')
   const [collapseChunk, setCollapseChunk] = useStorage('clockifyCollapseChunkMinutes')
@@ -106,22 +102,6 @@ export function ClockifySettings() {
 
   return (
     <SettingsSection title="Clockify">
-      <SettingsRow label="Sync: Range" description="How many recent Clockify entries to keep synced.">
-        <select
-          aria-label="Clockify entry sync range"
-          className="select select-primary w-full max-w-56"
-          value={clockifyEntrySyncDays}
-          onChange={event =>
-            void setClockifyEntrySyncDays(Number(event.currentTarget.value) as ClockifyEntrySyncDaysOption)
-          }>
-          {clockifyEntrySyncDaysOptions.map(option => (
-            <option key={option} value={option}>
-              {getClockifyEntrySyncDaysLabel(option)}
-            </option>
-          ))}
-        </select>
-      </SettingsRow>
-
       <SettingsRow label="Sync: Interval" description="How often Clockify entries refresh.">
         <select
           aria-label="Clockify entry sync interval"
@@ -206,12 +186,12 @@ export function ClockifySettings() {
                 void setClockifyDefaultProject(selectedProject)
               }
             }}>
-            {!selectedClockifyProjectValue ? <option value="">No projects loaded</option> : null}
-            {selectedClockifyProjectValue && !selectedClockifyProjectLoaded && clockifyDefaultProject ? (
+            {!selectedClockifyProjectValue && <option value="">No projects loaded</option>}
+            {!!selectedClockifyProjectValue && !selectedClockifyProjectLoaded && !!clockifyDefaultProject && (
               <option value={selectedClockifyProjectValue}>
                 {`${clockifyDefaultProject.workspaceName} / ${clockifyDefaultProject.projectName}`}
               </option>
-            ) : null}
+            )}
             {clockifyProjectOptions.map(project => (
               <option
                 key={`${project.workspaceId}:${project.projectId}`}
@@ -220,9 +200,9 @@ export function ClockifySettings() {
               </option>
             ))}
           </select>
-          {clockifyUserQuery.isFetching || clockifyWorkspacesQuery.isFetching || clockifyProjectsQuery.isFetching ? (
+          {(clockifyUserQuery.isFetching || clockifyWorkspacesQuery.isFetching || clockifyProjectsQuery.isFetching) && (
             <span className="loading loading-spinner loading-xs" />
-          ) : null}
+          )}
         </div>
       </SettingsRow>
 

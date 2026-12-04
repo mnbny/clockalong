@@ -18,7 +18,7 @@ When the app resumes an entry, it preserves that entry's trackable fields in a n
 
 ## Synchronization and reports
 
-Entry sync fetches the configured recent window before changing the local cache. Only a complete fetch reconciles entries and missing records within that window. Entries outside it remain as last-known data; their edits and deletions remain unknown until fetched.
+Entry sync fetches the recent 30-day window before changing the local cache. Only a complete fetch reconciles entries and missing records within that window. Entries outside it remain as last-known data; their edits and deletions remain unknown until fetched.
 
 Clockify entry-list date filters use the profile's local clock, while entry timestamps use UTC. Sync converts the request boundary and keeps cache reconciliation in UTC.
 
@@ -26,7 +26,7 @@ Normal entry sync also reads all pages of the detailed report filtered to invoic
 
 The cache is scoped by user and workspace. Direct writes and newer syncs take precedence over older in-flight results. Disconnect prevents stale results from restoring a previous session.
 
-The lookback and background interval are performance settings. Manual interval mode still permits the initial fetch and explicit refresh. Small direct reads retrieve the running timer; completed-entry views read the local cache.
+The background interval is a performance setting. Manual interval mode still permits the initial fetch and explicit refresh. Small direct reads retrieve the running timer; completed-entry views read the local cache.
 
 Overlap repair and entry collapse use cached entries without fetching originals first. After writes, each action refreshes its affected date range and summary reports. These actions leave cache updates to sync.
 

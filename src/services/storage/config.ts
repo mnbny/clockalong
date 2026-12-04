@@ -5,7 +5,7 @@ import {
   defaultClockifyDescriptionTemplate,
   defaultClockifyDescriptionTemplateFallback,
 } from '../clockify/description-template'
-import { defaultClockifyEntrySyncDays, defaultClockifyEntrySyncInterval } from '../clockify/sync-settings'
+import { defaultClockifyEntrySyncInterval } from '../clockify/sync-settings'
 import {
   defaultGithubPullRequestDescriptionTemplate,
   defaultGithubPullRequestDescriptionTemplateFallback,
@@ -128,11 +128,6 @@ const storageConfig = {
   clockifyDescriptionTemplateFallback: {
     type: 'string',
     default: defaultClockifyDescriptionTemplateFallback,
-    version: 1,
-  },
-  clockifyEntrySyncDays: {
-    type: 'number',
-    default: defaultClockifyEntrySyncDays,
     version: 1,
   },
   clockifyEntrySyncInterval: {
