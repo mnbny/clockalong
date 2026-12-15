@@ -20,7 +20,11 @@ Quick Timer presets and saved form values can be restored. Secrets, notification
 
 Collapse duration, chunk size, and invoice exclusion settings participate in settings transfer and reset. Operation progress remains outside settings backups.
 
-Paseo triggers import disabled, with fresh revisions and no active message boundary. Reset removes trigger definitions but preserves execution records. Execution records are outside settings backups.
+When a settings backup includes Paseo triggers, import replaces the saved list. Each trigger keeps its identity and Telegram account and group. Clockalong assigns a new revision and clears the message cutoff. All restored triggers start disabled. Reset removes trigger definitions but preserves execution records. Settings backups exclude execution records.
+
+An individual trigger file contains the format version, name, source, matching rules, capture token names, and prompt. The project and agent settings stay local. Import ignores these settings even if the file contains them. The file also excludes the trigger identity, revision, Telegram account and group, and activation state.
+
+When the user saves the copy, Clockalong adds a trigger with a new identity and revision. The app preserves existing triggers, including records the editor cannot display. If the app cannot read the saved list, it stops the save.
 
 ## Paseo execution records
 

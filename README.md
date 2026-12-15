@@ -89,6 +89,7 @@ Connect your local Paseo installation to launch coding-agent runs automatically 
 - **Flexible matching:** Set up triggers with optional markers and capture patterns to pull details straight into your prompt template.
 - **Safe testing:** Preview rendered prompts against sample text and confirm a manual test run before turning a trigger on.
 - **Controlled launches:** Choose the Paseo project, provider, model, thinking effort, and permission mode for each trigger.
+- **Share triggers.** Export one trigger as a JSON file. Importing it opens a disabled copy for your Telegram group and leaves your existing triggers alone.
 
 |                                           Triggers in Settings                                           |                                                        Matching rules & flags                                                        |
 | :------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------: |

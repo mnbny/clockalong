@@ -48,7 +48,9 @@ Users can also confirm a real run from the sample-message preview. The current f
 
 Users select a registered Paseo project, an enabled provider, a model, a supported thinking effort, and a permission mode. Available permission modes come from Paseo. Triggers without an explicit mode retain Paseo’s default behavior.
 
-Each match starts an agent in a fresh worktree from main. The user’s prompt controls PR checkout and task instructions. Save validates required fields and available selections. New triggers default to enabled; incomplete saved triggers remain disabled.
+Each match starts an agent in a fresh worktree from main. The user’s prompt controls PR checkout and task instructions. Save validates required fields and available selections. Manually created triggers default to enabled. Incomplete saved triggers remain disabled.
+
+When a user imports an individual trigger, Clockalong opens a disabled draft for the current Telegram account and group. The draft keeps the capture mappings and prompt tokens. The user must choose a local Paseo project and agent before saving. Clockalong sets the message cutoff when the user enables the trigger.
 
 Automatic launch attempts run one at a time, with a short pause between attempts to reduce startup pressure.
 
