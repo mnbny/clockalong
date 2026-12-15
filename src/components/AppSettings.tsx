@@ -22,6 +22,7 @@ import { app } from '../services/tauri/app-client'
 import { type AppUpdate, type AppUpdateDownloadProgress, appUpdates } from '../services/tauri/app-updates'
 import { mcp, useMcpServerStatus } from '../services/tauri/mcp-client'
 import { useTheme } from '../services/theme-provider'
+import { downloadTextFile } from '../utils/download'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 import { PageHeader } from './PageHeader'
@@ -591,19 +592,6 @@ function formatBytes(bytes: number) {
   const value = bytes / 1024 ** exponent
 
   return `${value.toFixed(value >= 10 || exponent === 0 ? 0 : 1)} ${units[exponent]}`
-}
-
-function downloadTextFile(contents: string, type: string, filename: string) {
-  const blob = new Blob([contents], { type })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-
-  link.href = url
-  link.download = filename
-  document.body.append(link)
-  link.click()
-  link.remove()
-  URL.revokeObjectURL(url)
 }
 
 function getDownloadTimestamp(date: Date) {
