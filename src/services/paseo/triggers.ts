@@ -15,16 +15,9 @@ export const paseoFlagOptions = [
   { value: 'u', label: 'Unicode' },
 ] as const
 
-// Storage accepts incomplete legacy selections so the user can finish them in the editor.
-export const PaseoTriggerSchema = z.object({
-  formatVersion: z.number(),
-  id: z.string().min(1),
-  revision: z.string().min(1),
+// Keep account, project and agent settings out of shared files.
+const PaseoTriggerContentSchema = z.object({
   name: z.string().max(100),
-  enabled: z.boolean(),
-  enabledAt: z.number().finite().nonnegative(),
-  afterMessageId: z.number().int().nonnegative(),
-  scope: z.string(),
   source: z.literal('telegram'),
   marker: z
     .string()
@@ -34,12 +27,23 @@ export const PaseoTriggerSchema = z.object({
   pattern: z.string().max(4000),
   flags: z.string().regex(/^(?!.*(.).*\1)[imsu]*$/, 'Use each supported flag at most once.'),
   captures: z.array(z.object({ group: z.string(), expression: z.string(), token: z.string() })).max(30),
+  prompt: z.string().max(32000),
+})
+
+// Storage accepts incomplete legacy selections so the user can finish them in the editor.
+export const PaseoTriggerSchema = PaseoTriggerContentSchema.extend({
+  formatVersion: z.number(),
+  id: z.string().min(1),
+  revision: z.string().min(1),
+  scope: z.string(),
   projectId: z.string(),
   provider: z.string(),
   model: z.string(),
   thinking: z.string(),
   mode: z.string(),
-  prompt: z.string().max(32000),
+  enabled: z.boolean(),
+  enabledAt: z.number().finite().nonnegative(),
+  afterMessageId: z.number().int().nonnegative(),
 })
 export type PaseoTriggerSchema = z.infer<typeof PaseoTriggerSchema>
 
@@ -73,14 +77,19 @@ export async function validatePaseoSelection(trigger: PaseoTriggerSchema) {
   }
 }
 
-const requiredTriggerText = (label: string) =>
-  z.string({ required_error: `${label} is required.` }).refine(value => !!value.trim(), `${label} is required.`)
+function requiredTriggerText(label: string) {
+  const message = `${label} is required.`
+  return z.string({ required_error: message }).refine(value => !!value.trim(), message)
+}
 
-const isTriggerSlug = (value: string) => /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value) && kebabCase(value) === value
+function isTriggerSlug(value: string) {
+  return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value) && kebabCase(value) === value
+}
+
 const slugHint = 'Use lowercase words separated by hyphens, starting with a letter.'
 const CaptureMappingsSchema = z
   .array(
-    PaseoTriggerSchema.shape.captures.element.extend({
+    PaseoTriggerContentSchema.shape.captures.element.extend({
       token: z.string().refine(isTriggerSlug, slugHint),
     }),
   )
@@ -97,22 +106,23 @@ const CaptureMappingsSchema = z
     })
   })
 
-export const PaseoTriggerFormSchema = PaseoTriggerSchema.extend({
+const ValidTriggerContentSchema = PaseoTriggerContentSchema.extend({
   marker: z
     .string()
     .max(100)
     .refine(value => value === '' || isTriggerSlug(value), slugHint),
-  name: requiredTriggerText('Name').and(PaseoTriggerSchema.shape.name),
-  scope: requiredTriggerText('Telegram connection'),
-  projectId: requiredTriggerText('Project'),
-  provider: requiredTriggerText('Provider'),
-  model: requiredTriggerText('Model'),
-  pattern: requiredTriggerText('Message pattern').and(PaseoTriggerSchema.shape.pattern),
-  prompt: requiredTriggerText('Prompt').and(PaseoTriggerSchema.shape.prompt),
+  name: requiredTriggerText('Name').and(PaseoTriggerContentSchema.shape.name),
+  pattern: requiredTriggerText('Message pattern').and(PaseoTriggerContentSchema.shape.pattern),
+  prompt: requiredTriggerText('Prompt').and(PaseoTriggerContentSchema.shape.prompt),
   captures: CaptureMappingsSchema,
-}).superRefine((trigger, context) => {
-  const issue = (path: (string | number)[], message: string) =>
+})
+type ValidTriggerContentSchema = z.infer<typeof ValidTriggerContentSchema>
+
+function validateTriggerTokens(trigger: ValidTriggerContentSchema, context: z.RefinementCtx) {
+  function issue(path: (string | number)[], message: string) {
     context.addIssue({ code: z.ZodIssueCode.custom, path, message })
+  }
+
   try {
     const groups = discoverPaseoCaptures(trigger.pattern, trigger.flags)
     if (
@@ -132,9 +142,58 @@ export const PaseoTriggerFormSchema = PaseoTriggerSchema.extend({
     ...trigger.captures.map(capture => capture.token),
   ])
   if (unknown.length) issue(['prompt'], `Unknown tokens: ${unknown.join(', ')}.`)
-})
+}
+
+const PaseoTriggerFileSchema = ValidTriggerContentSchema.extend({
+  formatVersion: z.literal(2),
+}).superRefine(validateTriggerTokens)
+
+export const PaseoTriggerFormSchema = PaseoTriggerSchema.extend({
+  ...ValidTriggerContentSchema.shape,
+  scope: requiredTriggerText('Telegram connection'),
+  projectId: requiredTriggerText('Project'),
+  provider: requiredTriggerText('Provider'),
+  model: requiredTriggerText('Model'),
+}).superRefine(validateTriggerTokens)
 
 export type PaseoTriggerFormSchema = z.infer<typeof PaseoTriggerFormSchema>
+
+export function newPaseoTriggerState(scope: string) {
+  return {
+    id: crypto.randomUUID(),
+    revision: crypto.randomUUID(),
+    scope,
+    projectId: '',
+    provider: '',
+    model: '',
+    thinking: '',
+    mode: '',
+    enabledAt: 0,
+    afterMessageId: 0,
+  }
+}
+
+export function exportPaseoTrigger(trigger: PaseoTriggerSchema) {
+  const file = PaseoTriggerFileSchema.safeParse(trigger)
+  if (!file.success) {
+    throw new Error('Finish setting up this trigger before exporting it.')
+  }
+  return JSON.stringify(file.data, null, 2)
+}
+
+export function importPaseoTrigger(contents: string, scope: string) {
+  let value: unknown
+  try {
+    value = JSON.parse(contents)
+  } catch {
+    throw new Error('Choose a valid JSON file.')
+  }
+  const file = PaseoTriggerFileSchema.safeParse(value)
+  if (!file.success) throw new Error('Choose a single trigger exported from Paseo settings.')
+
+  if (!scope.trim()) throw new Error('Connect Telegram before importing a trigger.')
+  return { ...file.data, ...newPaseoTriggerState(scope), enabled: false }
+}
 
 export type PaseoRun = {
   id: string
