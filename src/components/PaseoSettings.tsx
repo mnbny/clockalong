@@ -1,11 +1,12 @@
 import type { PaseoTriggerSchema } from '../services/paseo/triggers'
 import type { PaseoLaunch } from '../services/tauri/paseo-client'
-import type { ReactNode } from 'react'
+import type { ChangeEvent, ReactNode } from 'react'
 
 import { zodResolver } from '@hookform/resolvers/zod'
-import { IconPencil, IconPlus, IconRefresh, IconTrash, IconX } from '@tabler/icons-react'
+import { IconDownload, IconPencil, IconPlus, IconRefresh, IconTrash, IconUpload, IconX } from '@tabler/icons-react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { kebabCase } from 'change-case'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFieldArray, useForm } from 'react-hook-form'
 
@@ -14,6 +15,9 @@ import { queryKeys } from '../lib/query-client'
 import { discoverPaseoCaptures, reconcilePaseoCaptures } from '../services/paseo/captures'
 import { matchPaseoTrigger } from '../services/paseo/matcher'
 import {
+  exportPaseoTrigger,
+  importPaseoTrigger,
+  newPaseoTriggerState,
   paseoFlagOptions,
   PaseoSelectionError,
   PaseoTriggerFormSchema,
@@ -26,9 +30,22 @@ import { useStorage } from '../services/storage/useStorage'
 import { paseo } from '../services/tauri/paseo-client'
 import { useTelegram } from '../services/telegram/session-provider'
 import { cx } from '../utils/cx'
+import { downloadTextFile } from '../utils/download'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 import { SettingsRow, SettingsSection } from './settings/SettingsSection'
+
+type TriggerEditor = {
+  trigger: PaseoTriggerSchema
+  imported: boolean
+}
+
+// Writing back the display list or a fallback after a read error could erase saved triggers.
+async function getSavedTriggers() {
+  const triggers = await storage.get('paseoTriggers', { throwOnError: true })
+  if (!Array.isArray(triggers)) throw new Error('Could not read your saved triggers.')
+  return triggers
+}
 
 export function PaseoSettings() {
   const status = usePaseoStatus()
@@ -36,39 +53,66 @@ export function PaseoSettings() {
   const [stored, setTriggers] = useStorage('paseoTriggers')
   const triggers = readPaseoTriggers(stored)
   const dialog = useRef<HTMLDialogElement>(null)
-  const [draft, setDraft] = useState<PaseoTriggerSchema | null>(null)
+  const importInput = useRef<HTMLInputElement>(null)
+  const [editor, setEditor] = useState<TriggerEditor | null>(null)
+  const draft = editor?.trigger
   const [busy, setBusy] = useState(false)
   const scope = telegram.notifications.store?.scope
-  const close = () => {
+
+  function close() {
     if (!busy) dialog.current?.close()
   }
-  const edit = (trigger?: PaseoTriggerSchema) => {
-    setDraft(
-      trigger ?? {
+
+  function openEditor(options?: Partial<TriggerEditor>) {
+    const {
+      imported = false,
+      trigger = {
+        ...newPaseoTriggerState(scope ?? ''),
         formatVersion: 2,
-        id: crypto.randomUUID(),
-        revision: crypto.randomUUID(),
         name: '',
         enabled: true,
-        enabledAt: 0,
-        afterMessageId: 0,
-        scope: scope ?? '',
         source: 'telegram',
         marker: '',
         pattern: '',
         flags: 'i',
         captures: [],
-        projectId: '',
-        provider: '',
-        model: '',
-        thinking: '',
-        mode: '',
         prompt: '',
-      },
-    )
+      } satisfies PaseoTriggerSchema,
+    } = options ?? {}
+    setEditor({ trigger, imported })
     dialog.current?.showModal()
   }
-  const save = async (trigger: PaseoTriggerSchema, validate = true) => {
+
+  function exportTrigger(trigger: PaseoTriggerSchema) {
+    try {
+      const name = kebabCase(trigger.name.toLowerCase()).slice(0, 50)
+      const filename = `clockalong-trigger${name ? '-' + name : ''}.json`
+      downloadTextFile(exportPaseoTrigger(trigger), 'application/json;charset=utf-8', filename)
+      appToast.success('Trigger exported', { description: filename })
+    } catch (error) {
+      appToast.error('Could not export trigger', { description: getErrorMessage(error) })
+    }
+  }
+
+  async function importTrigger(event: ChangeEvent<HTMLInputElement>) {
+    const { currentTarget } = event
+    const file = currentTarget.files?.[0]
+    currentTarget.value = ''
+    if (!file || !scope) return
+
+    setBusy(true)
+    try {
+      if (file.size > 1024 * 1024) throw new Error('Choose a trigger file up to 1 MiB.')
+      const trigger = importPaseoTrigger(await file.text(), scope)
+      openEditor({ trigger, imported: true })
+    } catch (error) {
+      appToast.error('Could not import trigger', { description: getErrorMessage(error) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function save(trigger: PaseoTriggerSchema, validate = true) {
     if (validate) {
       PaseoTriggerFormSchema.parse(trigger)
       await validatePaseoSelection(trigger)
@@ -89,19 +133,40 @@ export function PaseoSettings() {
       enabledAt: trigger.enabled ? Date.now() : 0,
       afterMessageId,
     }
-    await setTriggers(current => {
-      const items = readPaseoTriggers(current)
-      return items.some(item => item.id === next.id)
-        ? items.map(item => (item.id === next.id ? next : item))
-        : [...items, next]
-    })
-    if (
-      readPaseoTriggers(await storage.get('paseoTriggers')).find(item => item.id === next.id)?.revision !==
-      next.revision
+    const current = await getSavedTriggers()
+    await setTriggers(
+      current.some(item => item?.id === next.id)
+        ? current.map(item => (item?.id === next.id ? next : item))
+        : [...current, next],
     )
+    if ((await getSavedTriggers()).find(item => item?.id === next.id)?.revision !== next.revision)
       throw new Error('Could not save the trigger. Try again.')
   }
-  const toggle = async (trigger: PaseoTriggerSchema) => {
+
+  async function saveDraft(value: PaseoTriggerFormSchema) {
+    setBusy(true)
+    try {
+      await save(value)
+      dialog.current?.close()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function deleteTrigger(id: string) {
+    setBusy(true)
+    try {
+      const current = await getSavedTriggers()
+      await setTriggers(current.filter(item => item?.id !== id))
+      if ((await getSavedTriggers()).some(item => item?.id === id))
+        throw new Error('Could not delete the trigger. Try again.')
+      dialog.current?.close()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function toggle(trigger: PaseoTriggerSchema) {
     setBusy(true)
     try {
       await save({ ...trigger, enabled: !trigger.enabled }, !trigger.enabled)
@@ -111,6 +176,7 @@ export function PaseoSettings() {
       setBusy(false)
     }
   }
+
   return (
     <SettingsSection title="Paseo">
       <SettingsRow
@@ -145,11 +211,34 @@ export function PaseoSettings() {
         </div>
       </SettingsRow>
       <SettingsRow label="Triggers" description="Match an incoming message and start a Paseo agent with your prompt.">
-        <button className="btn btn-primary btn-sm" type="button" disabled={!scope || busy} onClick={() => edit()}>
-          <IconPlus className="size-4" /> Add trigger
-        </button>
+        <div className="join" role="group" aria-label="New trigger actions">
+          <button
+            className="btn join-item btn-primary btn-sm"
+            type="button"
+            disabled={!scope || busy}
+            onClick={() => openEditor()}>
+            <IconPlus className="size-4" /> Add trigger
+          </button>
+          <button
+            className="btn join-item btn-outline btn-primary btn-sm"
+            type="button"
+            aria-label="Import trigger"
+            disabled={!scope || busy}
+            onClick={() => importInput.current?.click()}>
+            <IconUpload className="size-4" /> Import
+          </button>
+        </div>
+        <input
+          ref={importInput}
+          type="file"
+          accept="application/json,.json"
+          aria-label="Trigger JSON file"
+          className="hidden"
+          disabled={!scope || busy}
+          onChange={event => void importTrigger(event)}
+        />
       </SettingsRow>
-      {!scope && <div className="px-4 py-3 text-sm opacity-70">Connect Telegram to create a trigger.</div>}
+      {!scope && <div className="px-4 py-3 text-sm opacity-70">Connect Telegram to create or import a trigger.</div>}
       {triggers.map(trigger => (
         <SettingsRow
           key={trigger.id}
@@ -170,22 +259,33 @@ export function PaseoSettings() {
               disabled={busy || (!trigger.enabled && trigger.scope !== scope)}
               onChange={() => void toggle(trigger)}
             />
-            <button
-              type="button"
-              className="btn btn-square btn-ghost btn-sm"
-              aria-label={`Edit ${trigger.name}`}
-              title="Edit trigger"
-              disabled={busy}
-              onClick={() => edit(trigger)}>
-              <IconPencil className="size-4" />
-            </button>
+            <div className="join" role="group" aria-label={`Actions for ${trigger.name}`}>
+              <button
+                type="button"
+                className="btn join-item btn-square btn-ghost btn-sm"
+                aria-label={`Edit ${trigger.name}`}
+                title="Edit trigger"
+                disabled={busy}
+                onClick={() => openEditor({ trigger })}>
+                <IconPencil className="size-4" />
+              </button>
+              <button
+                type="button"
+                className="btn join-item btn-square btn-ghost btn-sm"
+                aria-label={`Export ${trigger.name}`}
+                title="Export trigger"
+                disabled={busy}
+                onClick={() => exportTrigger(trigger)}>
+                <IconDownload className="size-4" />
+              </button>
+            </div>
           </div>
         </SettingsRow>
       ))}
       <dialog
         ref={dialog}
         className="modal"
-        onClose={() => setDraft(null)}
+        onClose={() => setEditor(null)}
         onCancel={event => {
           if (busy) event.preventDefault()
         }}>
@@ -194,33 +294,12 @@ export function PaseoSettings() {
             <PaseoTriggerForm
               key={`${draft.id}:${draft.revision}`}
               trigger={draft}
+              imported={editor.imported}
               available={!!status.data?.available}
               onClose={close}
               onRunBusyChange={setBusy}
-              onSave={async value => {
-                setBusy(true)
-                try {
-                  await save(value)
-                  dialog.current?.close()
-                } finally {
-                  setBusy(false)
-                }
-              }}
-              onDelete={
-                triggers.some(item => item.id === draft.id)
-                  ? async () => {
-                      setBusy(true)
-                      try {
-                        await setTriggers(current => readPaseoTriggers(current).filter(item => item.id !== draft.id))
-                        if (readPaseoTriggers(await storage.get('paseoTriggers')).some(item => item.id === draft.id))
-                          throw new Error('Could not delete the trigger. Try again.')
-                        dialog.current?.close()
-                      } finally {
-                        setBusy(false)
-                      }
-                    }
-                  : undefined
-              }
+              onSave={saveDraft}
+              onDelete={triggers.some(item => item.id === draft.id) ? () => deleteTrigger(draft.id) : undefined}
             />
           )}
         </div>
@@ -234,19 +313,17 @@ export function PaseoSettings() {
   )
 }
 
-function TriggerField({
-  label,
-  required,
-  hint,
-  error,
-  children,
-}: {
+type TriggerFieldProps = {
   label: string
   required?: boolean
   hint?: ReactNode
   error?: string
   children: ReactNode
-}) {
+}
+
+function TriggerField(props: TriggerFieldProps) {
+  const { label, required, hint, error, children } = props
+
   return (
     <fieldset className="fieldset min-w-0">
       <legend className="fieldset-legend">
@@ -259,31 +336,26 @@ function TriggerField({
       </legend>
       {children}
       {error ? (
-        <p className="fieldset-label text-error" role="alert">
+        <p className="label text-error whitespace-normal" role="alert">
           {error}
         </p>
       ) : (
-        !!hint && <p className="fieldset-label">{hint}</p>
+        !!hint && <p className="label whitespace-normal">{hint}</p>
       )}
     </fieldset>
   )
 }
 
-function PaseoTriggerForm({
-  trigger,
-  available,
-  onSave,
-  onClose,
-  onDelete,
-  onRunBusyChange,
-}: {
-  trigger: PaseoTriggerSchema
+type PaseoTriggerFormProps = TriggerEditor & {
   available: boolean
-  onSave: (value: PaseoTriggerSchema) => Promise<void>
+  onSave: (value: PaseoTriggerFormSchema) => Promise<void>
   onClose: () => void
   onDelete?: () => Promise<void>
   onRunBusyChange: (busy: boolean) => void
-}) {
+}
+
+function PaseoTriggerForm(props: PaseoTriggerFormProps) {
+  const { trigger, imported, available, onSave, onClose, onDelete, onRunBusyChange } = props
   const form = useForm({
     defaultValues: trigger,
     resolver: zodResolver(PaseoTriggerFormSchema),
@@ -357,13 +429,15 @@ function PaseoTriggerForm({
   }, [confirmation])
   const previewController = useRef<AbortController | null>(null)
   useEffect(() => () => previewController.current?.abort(), [])
-  const clearPreview = () => {
+
+  function clearPreview() {
     previewController.current?.abort()
     setPreview(null)
     setPreviewResult(null)
     setConfirmation(null)
     setPreviewing(false)
   }
+
   const captureTokens = metadata.groups
     ? [
         ...new Set(
@@ -379,7 +453,8 @@ function PaseoTriggerForm({
     { label: 'Sender', tokens: ['sender', 'sender-id'] },
     ...(captureTokens.length ? [{ label: 'Captures', tokens: captureTokens }] : []),
   ]
-  const insertToken = (token: string) => {
+
+  function insertToken(token: string) {
     const input = promptInput.current
     const value = form.getValues('prompt')
     const start = input?.selectionStart ?? value.length
@@ -395,7 +470,8 @@ function PaseoTriggerForm({
       input?.setSelectionRange(start + text.length, start + text.length)
     })
   }
-  const submit = async (value: PaseoTriggerFormSchema) => {
+
+  async function submit(value: PaseoTriggerFormSchema) {
     form.clearErrors('root')
     try {
       await onSave(value)
@@ -405,7 +481,8 @@ function PaseoTriggerForm({
       else form.setError('root', { message: getErrorMessage(error) })
     }
   }
-  const showPreview = async (realRun = false) => {
+
+  async function showPreview(realRun = false) {
     clearPreview()
     const controller = new AbortController()
     previewController.current = controller
@@ -459,6 +536,7 @@ function PaseoTriggerForm({
       if (!controller.signal.aborted) setPreviewing(false)
     }
   }
+
   const sampleRun = useMutation({
     mutationFn: paseo.executeSample,
     networkMode: 'always',
@@ -482,11 +560,13 @@ function PaseoTriggerForm({
       launchInFlight.current = false
     },
   })
-  const runSample = () => {
+
+  function runSample() {
     if (!confirmation || launchInFlight.current) return
     launchInFlight.current = true
     sampleRun.mutate(confirmation)
   }
+
   const promptField = form.register('prompt')
   const selectChanged = { shouldDirty: true, shouldValidate: form.formState.isSubmitted }
   const pending = form.formState.isSubmitting || deleting || previewing || sampleRun.isPending
@@ -496,7 +576,11 @@ function PaseoTriggerForm({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h3 className="text-lg font-semibold">{onDelete ? 'Edit trigger' : 'New trigger'}</h3>
-            <p className="text-base-content/60 text-sm">Match a message and start a Paseo agent with your prompt.</p>
+            <p className="text-base-content/60 text-sm">
+              {imported
+                ? 'This copy starts disabled. Choose a local project and agent, then review the permissions and prompt.'
+                : 'Match a message and start a Paseo agent with your prompt.'}
+            </p>
           </div>
           <button
             className="btn btn-square btn-ghost btn-sm"
@@ -872,7 +956,7 @@ function PaseoTriggerForm({
               <p
                 id="paseo-preview-hint"
                 className={cx(
-                  'fieldset-label',
+                  'label whitespace-normal',
                   previewResult?.status === 'error'
                     ? 'text-error'
                     : previewResult?.status === 'success' && 'text-success',
@@ -931,7 +1015,7 @@ function PaseoTriggerForm({
             {form.formState.errors.root.message}
           </p>
         )}
-        <div className="flex items-center justify-between gap-3">
+        <div className="modal-action mt-0 items-center justify-between gap-3">
           <div>
             {!!onDelete && (
               <button
