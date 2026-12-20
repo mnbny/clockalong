@@ -14,6 +14,7 @@ import { capitalCase } from 'change-case'
 import { type ChangeEvent, useMemo, useRef, useState } from 'react'
 
 import { useAppLogs } from '../hooks/useAppLogs'
+import { disableRemovedGithubTriggers } from '../services/github/comment-triggers'
 import { parseStoredPaseoTrigger, readPaseoTriggers } from '../services/paseo/triggers'
 import { storage, themeOptions } from '../services/storage/config'
 import { type StorageKey, type StorageValue } from '../services/storage/storage'
@@ -675,6 +676,16 @@ async function importSettingsBackup(snapshot: Record<string, unknown>) {
       continue
     }
 
+    if (key === 'githubSelectedRepositories') {
+      if (
+        !Array.isArray(value) ||
+        !value.every(repo => Number.isSafeInteger(repo?.id) && typeof repo.fullName === 'string')
+      ) {
+        skippedKeys.push(key)
+        continue
+      }
+      await disableRemovedGithubTriggers(value)
+    }
     if (!isStorageValue(key, value)) {
       skippedKeys.push(key)
       continue

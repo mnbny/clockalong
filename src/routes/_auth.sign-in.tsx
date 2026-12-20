@@ -11,7 +11,7 @@ import { TelegramAuthDialog, type TelegramAuthDialogHandle } from '../components
 import { useAppAuth } from '../hooks/useAppAuth'
 import { queryClient, queryKeys } from '../lib/query-client'
 import { clearSyncedClockifyTimeEntries } from '../services/clockify/sync'
-import { clearSyncedGithubWorkItems, withGithubSessionChange } from '../services/github/sync'
+import { disconnectGithub } from '../services/github/sync'
 import { clearSyncedLinearTickets, withLinearSessionChange } from '../services/linear/sync'
 import { storage } from '../services/storage/config'
 import { auth, type ClockalongAuthProvider } from '../services/tauri/auth-client'
@@ -75,10 +75,7 @@ function SignInScreen() {
       }
 
       if (provider === 'github') {
-        const clearedWorkItems = await withGithubSessionChange(async () => {
-          await auth.disconnectGithub()
-          return clearSyncedGithubWorkItems()
-        })
+        const clearedWorkItems = await disconnectGithub()
         signInLog('disconnectProvider: github disconnected')
         signInLog(`disconnectProvider: cleared_github_work_items=${clearedWorkItems}`)
         appToast.success('GitHub disconnected.')

@@ -1,11 +1,12 @@
 import { type RestEndpointMethodTypes } from '@octokit/rest'
-import { IconBrandGithub, IconCheck, IconChevronDown, IconRestore, IconSearch, IconX } from '@tabler/icons-react'
+import { IconBrandGithub, IconCheck, IconChevronDown, IconRestore, IconSearch } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAppAuth } from '../hooks/useAppAuth'
 import { queryKeys } from '../lib/query-client'
 import { createGithubClient } from '../services/github/client'
+import { disableRemovedGithubTriggers } from '../services/github/comment-triggers'
 import {
   defaultGithubPullRequestDescriptionTemplate,
   defaultGithubPullRequestDescriptionTemplateFallback,
@@ -41,7 +42,10 @@ export function GitHubSettings() {
   return <ConnectedGitHubSettings />
 }
 
-function DisconnectedGitHubSettings({ authLoading }: { authLoading: boolean }) {
+type DisconnectedGitHubSettingsProps = { authLoading: boolean }
+
+function DisconnectedGitHubSettings(props: DisconnectedGitHubSettingsProps) {
+  const { authLoading } = props
   const dialogRef = useRef<HTMLDialogElement>(null)
   const [connecting, setConnecting] = useState(false)
 
@@ -108,7 +112,10 @@ function ConnectedGitHubSettings() {
             candidateRepositories={candidateRepositories}
             disabled={repositoriesQuery.isFetching && !candidateRepositories.length}
             selectedRepositories={githubSelectedRepositories}
-            onChange={repositories => setGithubSelectedRepositories(repositories)}
+            onChange={async repositories => {
+              await disableRemovedGithubTriggers(repositories)
+              await setGithubSelectedRepositories(repositories)
+            }}
           />
 
           {repositoriesQuery.isSuccess && !candidateRepositories.length && (
@@ -117,7 +124,7 @@ function ConnectedGitHubSettings() {
         </div>
       </SettingsRow>
 
-      <SettingsRow label="Sync: Interval" description="How often GitHub pull requests refresh.">
+      <SettingsRow label="Sync: Interval" description="How often pull requests refresh and Paseo checks for comments.">
         <select
           aria-label="GitHub pull request sync interval"
           className="select select-primary w-full max-w-56"
@@ -158,12 +165,9 @@ type GithubRepositoryPickerProps = {
   onChange: (repositories: GithubSelectedRepository[]) => Promise<void>
 }
 
-function GithubRepositoryPicker({
-  candidateRepositories,
-  disabled,
-  onChange,
-  selectedRepositories,
-}: GithubRepositoryPickerProps) {
+function GithubRepositoryPicker(props: GithubRepositoryPickerProps) {
+  const { candidateRepositories, disabled, onChange, selectedRepositories } = props
+  const count = selectedRepositories.length
   const pickerRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [draftSelectedRepositories, setDraftSelectedRepositories] = useState(selectedRepositories)
@@ -186,7 +190,9 @@ function GithubRepositoryPicker({
           compareGithubRepositories(left, right),
       )
   }, [candidateRepositories, draftSelectedFullNames, search])
-  const selectionChanged = !areGithubRepositorySelectionsEqual(draftSelectedRepositories, selectedRepositories)
+  const selectionChanged =
+    selectedRepositories.length !== draftSelectedFullNames.size ||
+    selectedRepositories.some(repository => !draftSelectedFullNames.has(repository.fullName))
 
   useEffect(() => {
     if (!open) {
@@ -205,14 +211,14 @@ function GithubRepositoryPicker({
       return
     }
 
-    const handlePointerDown = (event: PointerEvent) => {
+    function handlePointerDown(event: PointerEvent) {
       if (!pickerRef.current?.contains(event.target as Node)) {
         setDraftSelectedRepositories(selectedRepositories)
         setSearch('')
         setOpen(false)
       }
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
+    function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         setDraftSelectedRepositories(selectedRepositories)
         setSearch('')
@@ -229,19 +235,19 @@ function GithubRepositoryPicker({
     }
   }, [open, selectedRepositories])
 
-  const openPicker = () => {
+  function openPicker() {
     setDraftSelectedRepositories(selectedRepositories)
     setSearch('')
     setOpen(true)
   }
 
-  const closePicker = () => {
+  function closePicker() {
     setDraftSelectedRepositories(selectedRepositories)
     setSearch('')
     setOpen(false)
   }
 
-  const toggleRepository = (repository: GithubSelectedRepository) => {
+  function toggleRepository(repository: GithubSelectedRepository) {
     setDraftSelectedRepositories(currentRepositories => {
       if (currentRepositories.some(currentRepository => currentRepository.fullName === repository.fullName)) {
         return currentRepositories.filter(currentRepository => currentRepository.fullName !== repository.fullName)
@@ -251,13 +257,15 @@ function GithubRepositoryPicker({
     })
   }
 
-  const saveSelection = async () => {
+  async function saveSelection() {
     setSaving(true)
 
     try {
       await onChange([...draftSelectedRepositories].sort(compareGithubRepositories))
       setSearch('')
       setOpen(false)
+    } catch {
+      appToast.error('Could not update repositories and their triggers. Try again.')
     } finally {
       setSaving(false)
     }
@@ -273,7 +281,7 @@ function GithubRepositoryPicker({
         type="button"
         onClick={() => (open ? closePicker() : openPicker())}>
         <span className={cx('truncate', !selectedRepositories.length && 'text-base-content/60')}>
-          {getGithubRepositorySelectionLabel(selectedRepositories.length)}
+          {count ? `${count} ${count === 1 ? 'repository' : 'repositories'} selected` : 'Select repositories'}
         </span>
         <IconChevronDown className={cx('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
       </button>
@@ -283,33 +291,27 @@ function GithubRepositoryPicker({
           aria-label="Select GitHub repositories"
           className="border-base-content/10 bg-base-100 rounded-box absolute top-full left-0 z-50 mt-2 w-full border p-3 shadow-sm"
           role="dialog">
-          <div className="input input-primary input-sm w-full">
-            <IconSearch className="size-4 opacity-60" />
+          <label className="input input-primary input-sm w-full">
+            <IconSearch aria-hidden="true" className="size-4 opacity-60" />
             <input
               ref={searchInputRef}
+              className="grow"
               aria-label="Search GitHub repositories"
               placeholder="Search repositories"
               type="search"
               value={search}
               onChange={event => setSearch(event.currentTarget.value)}
             />
-            {!!search && (
-              <button
-                aria-label="Clear repository search"
-                className="btn btn-ghost btn-xs btn-circle"
-                type="button"
-                onClick={() => setSearch('')}>
-                <IconX className="size-3" />
-              </button>
-            )}
-          </div>
+          </label>
 
-          <div className="border-base-content/10 mt-3 max-h-64 overflow-y-auto border-y py-1">
+          <fieldset
+            aria-label="GitHub repositories"
+            className="fieldset border-base-content/10 mt-3 max-h-64 gap-0 overflow-y-auto border-y py-1">
             {visibleRepositories.length ? (
               visibleRepositories.map(repository => (
                 <label
                   key={repository.fullName}
-                  className="hover:bg-base-200 rounded-box flex cursor-pointer items-center gap-3 px-2 py-2"
+                  className="label hover:bg-base-200 rounded-box text-base-content w-full gap-3 px-2 py-2"
                   title={repository.fullName}>
                   <input
                     aria-label={repository.fullName}
@@ -329,7 +331,7 @@ function GithubRepositoryPicker({
                 {candidateRepositories.length ? 'No repositories match your search.' : 'No repositories available.'}
               </div>
             )}
-          </div>
+          </fieldset>
 
           <div className="mt-3 flex justify-end gap-2">
             <button className="btn btn-ghost btn-sm" disabled={saving} type="button" onClick={closePicker}>
@@ -358,13 +360,8 @@ type GithubPullRequestDescriptionTemplateEditorProps = {
   onSaveFallback: (value: string) => Promise<void>
 }
 
-function GithubPullRequestDescriptionTemplateEditor({
-  fallback,
-  value,
-  onReset,
-  onSave,
-  onSaveFallback,
-}: GithubPullRequestDescriptionTemplateEditorProps) {
+function GithubPullRequestDescriptionTemplateEditor(props: GithubPullRequestDescriptionTemplateEditorProps) {
+  const { fallback, value, onReset, onSave, onSaveFallback } = props
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState(value)
   const [fallbackDraft, setFallbackDraft] = useState(fallback)
@@ -380,7 +377,7 @@ function GithubPullRequestDescriptionTemplateEditor({
       ),
     [draft, normalizedFallbackDraft],
   )
-  const invalid = !normalizedDraft || unknownTokens.length > 0
+  const invalid = !normalizedDraft || !!unknownTokens.length
   const changed = draft !== value || fallbackDraft !== fallback
 
   useEffect(() => {
@@ -391,7 +388,7 @@ function GithubPullRequestDescriptionTemplateEditor({
     setFallbackDraft(fallback)
   }, [fallback])
 
-  const insertToken = (token: GithubPullRequestDescriptionTemplateToken) => {
+  function insertToken(token: GithubPullRequestDescriptionTemplateToken) {
     const input = inputRef.current
     const tokenText = `{${token}}`
 
@@ -412,7 +409,7 @@ function GithubPullRequestDescriptionTemplateEditor({
     })
   }
 
-  const saveTemplate = async () => {
+  async function saveTemplate() {
     if (invalid) {
       return
     }
@@ -427,7 +424,7 @@ function GithubPullRequestDescriptionTemplateEditor({
     }
   }
 
-  const resetTemplate = async () => {
+  async function resetTemplate() {
     try {
       await onReset()
       setDraft(defaultGithubPullRequestDescriptionTemplate)
@@ -455,7 +452,7 @@ function GithubPullRequestDescriptionTemplateEditor({
           onChange={event => setDraft(event.currentTarget.value)}
         />
 
-        {unknownTokens.length > 0 && (
+        {!!unknownTokens.length && (
           <p className="fieldset-label text-error">
             Unknown {unknownTokens.length === 1 ? 'variable' : 'variables'}:{' '}
             {unknownTokens.map(token => `{${token}}`).join(', ')}
@@ -536,7 +533,7 @@ async function fetchGithubRepositoryCandidates() {
   })
 }
 
-function toGithubRepositoryOption(repository: GithubRepositoryResponse): GithubSelectedRepository[] {
+function toGithubRepositoryOption(repository: GithubRepositoryResponse) {
   const owner = repository.owner?.login
   const fullName = repository.full_name
   const name = repository.name
@@ -560,22 +557,4 @@ function toGithubRepositoryOption(repository: GithubRepositoryResponse): GithubS
 
 function compareGithubRepositories(left: GithubSelectedRepository, right: GithubSelectedRepository) {
   return left.fullName.localeCompare(right.fullName)
-}
-
-function areGithubRepositorySelectionsEqual(left: GithubSelectedRepository[], right: GithubSelectedRepository[]) {
-  const leftFullNames = left.map(repository => repository.fullName).sort()
-  const rightFullNames = right.map(repository => repository.fullName).sort()
-
-  return (
-    leftFullNames.length === rightFullNames.length &&
-    leftFullNames.every((name, index) => name === rightFullNames[index])
-  )
-}
-
-function getGithubRepositorySelectionLabel(count: number) {
-  if (!count) {
-    return 'Select repositories'
-  }
-
-  return `${count} ${count === 1 ? 'repository' : 'repositories'} selected`
 }
