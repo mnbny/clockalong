@@ -40,6 +40,10 @@ The optional menu-bar item shows timer state and provides timer actions. Recent 
 
 ## Native files
 
+Clockalong saves trigger exports, settings backups, and app logs in the Downloads folder. Rust creates a new Clockalong JSON or text file for each download. If the filename already exists, Clockalong adds a number to the new filename.
+
+If macOS requests permission, Clockalong explains why it needs access to Downloads. If macOS blocks the write, Clockalong reports the error. The app confirms the save only after the write succeeds. The user can then show the file in Finder.
+
 Telegram image caching uses bounded binary IPC. Rust chooses cache paths, enforces limits, and invalidates scoped handles. Frontend callers cannot choose arbitrary cache paths.
 
 MCP attachment reads are a separate boundary. Rust retains the absolute path only for a pending send. The frontend receives a filename and can claim bytes once through that request.

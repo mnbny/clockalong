@@ -14,7 +14,7 @@ Browser preview uses settings defaults. Provider caches remain subject to browse
 
 Export downloads only supported settings. Import applies only supported settings and leaves missing values unchanged. It ignores metadata, unknown keys, the notification snooze deadline, and the active Quick Timer association.
 
-Reset first exports the same supported settings snapshot, then clears supported settings. It preserves credentials, provider caches, notification records, snooze state, and the active Quick Timer association.
+Reset clears supported settings only after Clockalong saves a backup. If the backup fails, the settings stay unchanged. Reset preserves credentials, provider caches, notification records, snooze state, and the active Quick Timer association.
 
 Quick Timer presets and saved form values can be restored. Secrets, notification records, temporary local state, and provider caches remain outside settings backups.
 
