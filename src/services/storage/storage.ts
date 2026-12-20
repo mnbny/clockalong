@@ -71,6 +71,7 @@ export class StorageService<T extends StorageConfig> {
   set = async <K extends StorageKey<typeof this.config>>(
     key: K,
     value: StorageSetterValue<typeof this.config, K>,
+    options?: { throwOnError?: boolean },
   ): Promise<void> => {
     try {
       const store = await this.getStore()
@@ -93,6 +94,7 @@ export class StorageService<T extends StorageConfig> {
       await store.save()
     } catch (error) {
       console.warn(`[storage] Error setting value for key ${String(key)}:`, error)
+      if (options?.throwOnError) throw error
     }
   }
 

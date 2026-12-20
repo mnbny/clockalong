@@ -11,9 +11,12 @@ import Dexie, { type Table } from 'dexie'
 
 import { getGithubAuthorEntry, getGithubIndexEntries, withGithubRefKey } from './github/work-item-index'
 
+export type GithubCommentWindow = { since: number; seen: number[] }
+
 export class DB extends Dexie {
   declare trackedTimers: Table<TrackedTimer, string>
   declare paseoRuns: Table<PaseoRun, string>
+  declare githubCommentCheckpoints: Table<{ scope: string; projects: Record<string, GithubCommentWindow> }, string>
   declare githubWorkItems: Table<StoredGithubWorkItem, string, SyncedGithubWorkItem>
   declare githubWorkItemIndex: Table<GithubWorkItemIndex, [string, string, string]>
   declare githubAuthors: Table<GithubAuthorIndex, string>
@@ -85,6 +88,7 @@ export class DB extends Dexie {
       })
     this.version(8).stores({ clockifyCollapses: 'id,[userId+workspaceId]' })
     this.version(9).stores({ trackedTimers: 'timerId,userId,[userId+workspaceId]' })
+    this.version(10).stores({ githubCommentCheckpoints: 'scope' })
   }
 }
 
