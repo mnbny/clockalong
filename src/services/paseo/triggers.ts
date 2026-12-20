@@ -7,7 +7,16 @@ import { getUnknownTemplateTokens } from '../../utils/templates'
 import { paseo } from '../tauri/paseo-client'
 import { discoverPaseoCaptures, reconcilePaseoCaptures } from './captures'
 
-export const paseoContextTokens = ['message', 'sender', 'sender-id', 'topic'] as const
+export const paseoTokenGroups = {
+  telegram: [
+    { label: 'Message', tokens: ['message', 'topic'] },
+    { label: 'Sender', tokens: ['sender', 'sender-id'] },
+  ],
+  github: [
+    { label: 'Comment', tokens: ['comment', 'comment-url', 'author'] },
+    { label: 'Pull request', tokens: ['pr-url', 'pr-number', 'pr-title', 'repo'] },
+  ],
+}
 export const paseoFlagOptions = [
   { value: 'i', label: 'Ignore case' },
   { value: 'm', label: 'Multiline anchors' },
@@ -18,7 +27,7 @@ export const paseoFlagOptions = [
 // Keep account, project and agent settings out of shared files.
 const PaseoTriggerContentSchema = z.object({
   name: z.string().max(100),
-  source: z.literal('telegram'),
+  source: z.enum(['telegram', 'github']),
   marker: z
     .string()
     .trim()
@@ -30,7 +39,7 @@ const PaseoTriggerContentSchema = z.object({
   prompt: z.string().max(32000),
 })
 
-// Storage accepts incomplete legacy selections so the user can finish them in the editor.
+/** Accept incomplete legacy selections on read so the editor can repair them. */
 export const PaseoTriggerSchema = PaseoTriggerContentSchema.extend({
   formatVersion: z.number(),
   id: z.string().min(1),
@@ -44,8 +53,28 @@ export const PaseoTriggerSchema = PaseoTriggerContentSchema.extend({
   enabled: z.boolean(),
   enabledAt: z.number().finite().nonnegative(),
   afterMessageId: z.number().int().nonnegative(),
+  allowedAuthors: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(/^[\w-]+(?:\[bot\])?$/i),
+    )
+    .optional(),
 })
 export type PaseoTriggerSchema = z.infer<typeof PaseoTriggerSchema>
+
+export function githubTriggerScope(viewerId: number, repositoryId?: number) {
+  return repositoryId === undefined ? `github:${viewerId}` : `github:${viewerId}:${repositoryId}`
+}
+
+/** Check the connected account, including older scopes that also stored a repository ID. */
+export function isGithubTriggerFor(trigger: PaseoTriggerSchema, viewerId: number) {
+  return (
+    trigger.source === 'github' && trigger.scope.replace(/^(github:\d+):\d+$/, '$1') === githubTriggerScope(viewerId)
+  )
+}
 
 export class PaseoSelectionError extends Error {
   constructor(
@@ -59,7 +88,8 @@ export class PaseoSelectionError extends Error {
 
 export async function validatePaseoSelection(trigger: PaseoTriggerSchema) {
   const [projects, providers] = await Promise.all([paseo.projects(), paseo.providers()])
-  if (!projects.some(project => project.projectId === trigger.projectId)) {
+  const project = projects.find(project => project.projectId === trigger.projectId)
+  if (!project) {
     throw new PaseoSelectionError('projectId', 'Select a project registered in Paseo.')
   }
   const provider = providers.find(provider => provider.id === trigger.provider)
@@ -75,6 +105,7 @@ export async function validatePaseoSelection(trigger: PaseoTriggerSchema) {
   if (model.thinkingOptionIds.length ? !model.thinkingOptionIds.includes(trigger.thinking) : !!trigger.thinking) {
     throw new PaseoSelectionError('thinking', 'Select a supported thinking effort for this model.')
   }
+  return project
 }
 
 function requiredTriggerText(label: string) {
@@ -95,7 +126,7 @@ const CaptureMappingsSchema = z
   )
   .max(30)
   .superRefine((captures, context) => {
-    const reserved = new Set<string>([...paseoContextTokens, 'prompt', 'message-id', 'run-id'])
+    const reserved = new Set(['prompt', 'message-id', 'run-id'])
     captures.forEach((capture, index) => {
       const message = reserved.has(capture.token)
         ? 'This token name is reserved.'
@@ -112,19 +143,30 @@ const ValidTriggerContentSchema = PaseoTriggerContentSchema.extend({
     .max(100)
     .refine(value => value === '' || isTriggerSlug(value), slugHint),
   name: requiredTriggerText('Name').and(PaseoTriggerContentSchema.shape.name),
-  pattern: requiredTriggerText('Message pattern').and(PaseoTriggerContentSchema.shape.pattern),
   prompt: requiredTriggerText('Prompt').and(PaseoTriggerContentSchema.shape.prompt),
   captures: CaptureMappingsSchema,
 })
 type ValidTriggerContentSchema = z.infer<typeof ValidTriggerContentSchema>
+
+export function triggerCaptures(source: PaseoTriggerSchema['source'], pattern: string, flags: string) {
+  if (source === 'github' && !pattern.trim()) return []
+  return discoverPaseoCaptures(pattern, flags)
+}
 
 function validateTriggerTokens(trigger: ValidTriggerContentSchema, context: z.RefinementCtx) {
   function issue(path: (string | number)[], message: string) {
     context.addIssue({ code: z.ZodIssueCode.custom, path, message })
   }
 
+  const tokens = paseoTokenGroups[trigger.source].flatMap(group => group.tokens)
+  trigger.captures.forEach((capture, index) => {
+    if (tokens.includes(capture.token)) issue(['captures', index, 'token'], 'This token name is reserved.')
+  })
+  if (trigger.source === 'github' && !trigger.marker && !trigger.pattern.trim()) {
+    issue(['pattern'], 'Enter a marker or a comment pattern.')
+  }
   try {
-    const groups = discoverPaseoCaptures(trigger.pattern, trigger.flags)
+    const groups = triggerCaptures(trigger.source, trigger.pattern, trigger.flags)
     if (
       groups.length !== trigger.captures.length ||
       groups.some(
@@ -138,7 +180,7 @@ function validateTriggerTokens(trigger: ValidTriggerContentSchema, context: z.Re
     issue(['pattern'], error instanceof Error ? error.message : 'Invalid pattern.')
   }
   const unknown = getUnknownTemplateTokens(trigger.prompt, [
-    ...paseoContextTokens,
+    ...tokens,
     ...trigger.captures.map(capture => capture.token),
   ])
   if (unknown.length) issue(['prompt'], `Unknown tokens: ${unknown.join(', ')}.`)
@@ -150,11 +192,22 @@ const PaseoTriggerFileSchema = ValidTriggerContentSchema.extend({
 
 export const PaseoTriggerFormSchema = PaseoTriggerSchema.extend({
   ...ValidTriggerContentSchema.shape,
-  scope: requiredTriggerText('Telegram connection'),
   projectId: requiredTriggerText('Project'),
   provider: requiredTriggerText('Provider'),
   model: requiredTriggerText('Model'),
-}).superRefine(validateTriggerTokens)
+}).superRefine((trigger, context) => {
+  validateTriggerTokens(trigger, context)
+  const github = trigger.source === 'github'
+  if (
+    github ? !/^github:\d+(?::\d+)?$/.test(trigger.scope) : !trigger.scope.trim() || trigger.scope.startsWith('github:')
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['scope'],
+      message: github ? 'Connect GitHub to use this trigger.' : 'Connect Telegram to use this trigger.',
+    })
+  }
+})
 
 export type PaseoTriggerFormSchema = z.infer<typeof PaseoTriggerFormSchema>
 
@@ -191,8 +244,9 @@ export function importPaseoTrigger(contents: string, scope: string) {
   const file = PaseoTriggerFileSchema.safeParse(value)
   if (!file.success) throw new Error('Choose a single trigger exported from Paseo settings.')
 
-  if (!scope.trim()) throw new Error('Connect Telegram before importing a trigger.')
-  return { ...file.data, ...newPaseoTriggerState(scope), enabled: false }
+  const telegram = file.data.source === 'telegram'
+  if (telegram && !scope.trim()) throw new Error('Connect Telegram before importing a Telegram trigger.')
+  return { ...file.data, ...newPaseoTriggerState(telegram ? scope : ''), enabled: false }
 }
 
 export type PaseoRun = {

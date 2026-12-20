@@ -80,3 +80,32 @@ test('import rejects backups, unsupported versions, mismatched captures and unkn
   expect(() => importPaseoTrigger(JSON.stringify({ ...definition, pattern: 'review (.+)' }), recipient)).toThrow()
   expect(() => importPaseoTrigger(JSON.stringify({ ...definition, prompt: 'Review {unknown}' }), recipient)).toThrow()
 })
+
+test('GitHub files carry the command but leave repository and commenter trust to the recipient', () => {
+  const local = {
+    ...original,
+    source: 'github' as const,
+    scope: 'github:42:1',
+    allowedAuthors: ['Alice'],
+    captures: [],
+    pattern: '',
+    prompt: 'Review {pr-url} for {author}.',
+  }
+  expect(PaseoTriggerFormSchema.parse(local).allowedAuthors).toEqual(['alice'])
+  const file = JSON.parse(exportPaseoTrigger(local))
+  expect(file).not.toHaveProperty('allowedAuthors')
+  expect(file).not.toHaveProperty('scope')
+  const copy = importPaseoTrigger(JSON.stringify(local), recipient)
+  expect(copy).toMatchObject({ source: 'github', scope: '', enabled: false })
+  expect(copy).not.toHaveProperty('allowedAuthors')
+  expect(PaseoTriggerFormSchema.safeParse({ ...copy, ...localSelections }).success).toBe(false)
+  expect(() => exportPaseoTrigger({ ...local, marker: '' })).toThrow()
+  expect(() => exportPaseoTrigger({ ...local, prompt: '{sender}' })).toThrow()
+})
+
+test('existing Telegram capture names stay usable when GitHub adds its own prompt tokens', () => {
+  const captures = [{ ...definition.captures[0], token: 'pr-url' }]
+  const trigger = { ...original, captures, prompt: 'Review {pr-url}' }
+  expect(renderPaseoPrompt(trigger, { 'pr-url': 'pr/123' })).toBe('Review pr/123')
+  expect(() => exportPaseoTrigger({ ...trigger, source: 'github' })).toThrow()
+})

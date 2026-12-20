@@ -1,12 +1,10 @@
 import type { PaseoTriggerSchema } from './triggers'
 
-self.onmessage = (event: MessageEvent<{ trigger: PaseoTriggerSchema; text: string }>) => {
+type MatchRequest = { trigger: PaseoTriggerSchema; text: string }
+
+self.onmessage = (event: MessageEvent<MatchRequest>) => {
   try {
     const { trigger, text } = event.data
-    if (trigger.marker && !text.includes(`<@paseo:${trigger.marker}>`)) {
-      self.postMessage({ matched: false, values: {}, reason: 'Marker is missing.' })
-      return
-    }
     const regex = new RegExp(trigger.pattern, trigger.flags)
     // The empty alternative exposes group metadata even when the sample does not match.
     const shape = new RegExp(`(?:${trigger.pattern})|`, trigger.flags).exec('')!

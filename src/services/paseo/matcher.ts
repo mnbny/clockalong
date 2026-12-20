@@ -7,13 +7,21 @@ export function matchPaseoTrigger(trigger: PaseoTriggerSchema, text: string, sig
         reject(new DOMException('Cancelled', 'AbortError'))
         return
       }
+      if (trigger.marker && !text.includes(`<@paseo:${trigger.marker}>`)) {
+        resolve({ matched: false, values: {}, reason: 'Marker is missing.' })
+        return
+      }
+      if (trigger.source === 'github' && trigger.marker && !trigger.pattern.trim()) {
+        resolve({ matched: true, values: {} })
+        return
+      }
       const worker = new Worker(new URL('./matcher.worker.ts', import.meta.url), { type: 'module' })
-      const cleanup = () => {
+      function cleanup() {
         clearTimeout(timer)
         worker.terminate()
         signal?.removeEventListener('abort', abort)
       }
-      const abort = () => {
+      function abort() {
         cleanup()
         reject(new DOMException('Cancelled', 'AbortError'))
       }
