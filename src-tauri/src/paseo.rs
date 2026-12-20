@@ -54,7 +54,7 @@ fn executable() -> Option<PathBuf> {
     paths.into_iter().find(|path| path.is_file())
 }
 
-fn process(path: &PathBuf) -> Command {
+fn process(path: &Path) -> Command {
     let mut command = Command::new(path);
     command
         .env_remove("PASEO_AGENT_ID")
@@ -68,7 +68,7 @@ fn process(path: &PathBuf) -> Command {
     command
 }
 
-fn command(path: &PathBuf, args: &[String]) -> Command {
+fn command(path: &Path, args: &[String]) -> Command {
     let mut command = process(path);
     if let Some(home) = std::env::var_os("HOME") {
         command
@@ -83,7 +83,7 @@ async fn read_output(reader: impl tokio::io::AsyncRead + Unpin) -> std::io::Resu
     let mut bytes = Vec::new();
     reader.take(65_537).read_to_end(&mut bytes).await?;
     if bytes.len() > 65_536 {
-        return Err(std::io::Error::other("Paseo output exceeded the limit"));
+        return Err(std::io::Error::other("Command output exceeded the limit"));
     }
     Ok(bytes)
 }
@@ -119,7 +119,7 @@ pub async fn paseo_detect() -> PaseoStatus {
         return PaseoStatus {
             available: false,
             path: None,
-            detail: "Install Paseo to use Telegram triggers.".into(),
+            detail: "Install Paseo to use triggers.".into(),
         };
     };
     let args = vec!["status".into(), "--json".into()];
@@ -150,6 +150,8 @@ pub struct PaseoProject {
     name: String,
     kind: String,
     path: String,
+    #[serde(skip_deserializing)]
+    github_repositories: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -203,6 +205,7 @@ pub struct PaseoLaunch {
     trigger_id: String,
     revision: String,
     scope: String,
+    github_repository: Option<String>,
 }
 
 async fn read_cli<T: DeserializeOwned>(args: Vec<String>) -> Result<T, String> {
@@ -220,14 +223,27 @@ async fn read_cli<T: DeserializeOwned>(args: Vec<String>) -> Result<T, String> {
     })
 }
 
-#[tauri::command]
-pub async fn paseo_projects() -> Result<Vec<PaseoProject>, String> {
+async fn registered_projects() -> Result<Vec<PaseoProject>, String> {
     let projects =
         read_cli::<Vec<PaseoProject>>(vec!["project".into(), "ls".into(), "--json".into()]).await?;
     Ok(projects
         .into_iter()
         .filter(|project| project.kind == "git")
         .collect())
+}
+
+#[tauri::command]
+pub async fn paseo_projects(project_ids: Option<Vec<String>>) -> Result<Vec<PaseoProject>, String> {
+    let mut projects = registered_projects().await?;
+    if let Some(ids) = project_ids {
+        projects.retain(|project| ids.contains(&project.project_id));
+    }
+    for project in &mut projects {
+        project.github_repositories = github_remotes(Path::new(&project.path))
+            .await
+            .map(|remotes| remotes.into_iter().map(|(_, repo)| repo).collect());
+    }
+    Ok(projects)
 }
 
 const MAX_DAEMON_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -522,6 +538,104 @@ pub async fn paseo_models(provider: String) -> Result<Vec<PaseoModel>, String> {
     .await
 }
 
+async fn git_output(directory: &Path, args: &[&str]) -> Option<String> {
+    let mut git = process(Path::new("git"));
+    git.current_dir(directory)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .args(args);
+    let output = run_process(git, Duration::from_secs(15)).await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+// Only owner/repository crosses the bridge. A remote URL can contain credentials.
+fn github_remote(line: &str) -> Option<(String, String)> {
+    // Partial clones append a filter such as [blob:none] after the fetch label.
+    let (name, details) = line.split_once('\t')?;
+    let (raw, _) = details.split_once(" (fetch)")?;
+    let url = if let Some((host, path)) = raw
+        .split_once(':')
+        .filter(|(_, path)| !path.starts_with("//"))
+    {
+        Url::parse(&format!("ssh://{host}/{path}")).ok()?
+    } else {
+        Url::parse(raw).ok()?
+    };
+    if !matches!(url.scheme(), "https" | "http" | "ssh" | "git")
+        || !matches!(
+            url.host_str()?.to_ascii_lowercase().as_str(),
+            "github.com" | "ssh.github.com"
+        )
+    {
+        return None;
+    }
+    let path = url.path().trim_matches('/').to_ascii_lowercase();
+    let repo = path.strip_suffix(".git").unwrap_or(&path);
+    let (owner, project) = repo.split_once('/')?;
+    if [owner, project].iter().any(|part| {
+        part.is_empty()
+            || !part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    }) {
+        return None;
+    }
+    Some((name.to_owned(), repo.to_owned()))
+}
+
+async fn github_remotes(directory: &Path) -> Option<Vec<(String, String)>> {
+    // A removed checkout ends its watch. A transient Git failure keeps the window for retry.
+    if !directory.try_exists().ok()? {
+        return Some(Vec::new());
+    }
+    let Some(output) = git_output(directory, &["remote", "-v"]).await else {
+        return (!directory.join(".git").try_exists().ok()?).then(Vec::new);
+    };
+    Some(output.lines().filter_map(github_remote).collect())
+}
+
+async fn worktree_base(directory: &Path, repository: Option<&str>) -> Result<String, String> {
+    let remote = if let Some(repo) = repository {
+        github_remotes(directory)
+            .await
+            .ok_or("Could not read the selected Paseo project's Git remotes.")?
+            .into_iter()
+            .filter(|(_, full_name)| full_name.eq_ignore_ascii_case(repo))
+            .min_by_key(|(name, _)| name != "origin")
+            .map(|(name, _)| name)
+            .ok_or("This GitHub repository is no longer a remote of the selected Paseo project.")?
+    } else {
+        "origin".to_owned()
+    };
+    // for-each-ref skips a symbolic HEAD if its target no longer exists locally.
+    let prefix = format!("refs/remotes/{remote}/");
+    let local = git_output(
+        directory,
+        &[
+            "for-each-ref",
+            "--format=%(symref)",
+            &format!("{prefix}HEAD"),
+        ],
+    )
+    .await;
+    if let Some(branch) = local
+        .as_deref()
+        .and_then(|s| s.trim().strip_prefix(&prefix))
+    {
+        return Ok(format!("{remote}/{branch}"));
+    }
+
+    let refs = git_output(directory, &["ls-remote", "--symref", "--", &remote, "HEAD"]).await;
+    refs.as_deref().unwrap_or_default().lines()
+        .find_map(|line| line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD"))
+        .filter(|branch| !branch.is_empty())
+        .map(|branch| format!("{remote}/{branch}"))
+        .ok_or_else(|| "Could not determine the default branch for this Paseo project. Check Git and access to the remote.".into())
+}
+
 async fn launch_arguments(request: &PaseoLaunch) -> Result<(Vec<String>, PathBuf), String> {
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 65_536
@@ -531,7 +645,7 @@ async fn launch_arguments(request: &PaseoLaunch) -> Result<(Vec<String>, PathBuf
     {
         return Err("The prompt or trigger details are invalid or too large.".into());
     }
-    let (projects, providers) = tokio::try_join!(paseo_projects(), paseo_providers())?;
+    let (projects, providers) = tokio::try_join!(registered_projects(), paseo_providers())?;
     let project = projects.iter().find(|project| project.project_id == request.project_id)
         .ok_or("The saved project is no longer available in Paseo. Edit the trigger to choose a project.")?;
     let provider = providers
@@ -569,7 +683,7 @@ async fn launch_arguments(request: &PaseoLaunch) -> Result<(Vec<String>, PathBuf
         "--worktree-mode".into(),
         "branch-off".into(),
         "--base".into(),
-        "origin/main".into(),
+        worktree_base(&directory, request.github_repository.as_deref()).await?,
         "--new-branch".into(),
         format!("clockalong-{:016x}", rand::random::<u64>()),
         "--provider".into(),
@@ -630,9 +744,29 @@ async fn execute_paseo(request: PaseoLaunch, app: Option<tauri::AppHandle>) -> P
     };
     if let Some(app) = app {
         // Discovery can take time. Respect edits or disabling while it was in progress.
-        let enabled = app
-            .store(crate::storage_config::STORAGE_PATH)
-            .ok()
+        let settings = app.store(crate::storage_config::STORAGE_PATH).ok();
+        if let Some(repo) = &request.github_repository {
+            let selected = settings
+                .as_ref()
+                .and_then(|store| store.get("githubSelectedRepositories"));
+            if !selected
+                .as_ref()
+                .and_then(|value| value.as_array())
+                .is_some_and(|repos| {
+                    repos.iter().any(|entry| {
+                        entry["fullName"]
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+                    })
+                })
+            {
+                return result(
+                    "cancelled",
+                    "The repository was removed from GitHub sync before launch.",
+                );
+            }
+        }
+        let enabled = settings
             .and_then(|store| store.get("paseoTriggers"))
             .and_then(|value| {
                 value.as_array().map(|triggers| {
@@ -678,6 +812,109 @@ async fn execute_paseo(request: PaseoLaunch, app: Option<tauri::AppHandle>) -> P
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn github_fetch_remotes_expose_only_the_normalized_repository() {
+        assert_eq!(
+            github_remote("origin\tgit@github.com:Owner/Repo.git (fetch) [blob:none]"),
+            Some(("origin".into(), "owner/repo".into()))
+        );
+        for url in [
+            "git@github.com:Owner/Repo.git",
+            "https://user@example.invalid@github.com/OWNER/repo/",
+            "ssh://git@ssh.github.com:443/owner/repo.git",
+        ] {
+            assert_eq!(
+                github_remote(&format!("upstream\t{url} (fetch)")),
+                Some(("upstream".into(), "owner/repo".into()))
+            );
+        }
+        for line in [
+            "origin\tgit@github.com:owner/repo.git (push)",
+            "origin\thttps://github.com.example.org/owner/repo (fetch)",
+            "origin\t/tmp/owner/repo (fetch)",
+            "origin\thttps://github.com/owner/repo/issues (fetch)",
+        ] {
+            assert!(github_remote(line).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_checkout_ends_the_watch_but_a_broken_git_read_can_retry() {
+        let dir =
+            std::env::temp_dir().join(format!("clockalong-remotes-{}", rand::random::<u64>()));
+        assert_eq!(github_remotes(&dir).await, Some(vec![]));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(github_remotes(&dir).await, Some(vec![]));
+        std::fs::write(dir.join(".git"), "gitdir: missing").unwrap();
+        assert_eq!(github_remotes(&dir).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn worktree_base_prefers_local_origin_head_and_recovers_when_it_is_missing_or_broken() {
+        let dir = std::env::temp_dir().join(format!("clockalong-base-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.test",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "release/stable"]);
+        git(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "Initial"]);
+        git(&["remote", "add", "origin", "./missing"]);
+        assert!(worktree_base(&dir, None).await.is_err());
+
+        git(&["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/master",
+        ]);
+        assert_eq!(worktree_base(&dir, None).await.unwrap(), "origin/master");
+
+        git(&["remote", "set-url", "origin", "."]);
+        git(&["update-ref", "-d", "refs/remotes/origin/master"]);
+        assert_eq!(
+            worktree_base(&dir, None).await.unwrap(),
+            "origin/release/stable"
+        );
+        git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+        assert_eq!(
+            worktree_base(&dir, None).await.unwrap(),
+            "origin/release/stable"
+        );
+
+        git(&["remote", "add", "upstream", "git@github.com:Owner/Repo.git"]);
+        git(&["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/upstream/HEAD",
+            "refs/remotes/upstream/trunk",
+        ]);
+        assert_eq!(
+            worktree_base(&dir, Some("owner/Repo")).await.unwrap(),
+            "upstream/trunk"
+        );
+        git(&["remote", "remove", "upstream"]);
+        assert!(worktree_base(&dir, Some("owner/repo")).await.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     async fn send_json(ws: &mut WebSocketStream<tokio::net::TcpStream>, value: serde_json::Value) {
         ws.send(Message::Text(value.to_string().into()))
