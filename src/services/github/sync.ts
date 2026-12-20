@@ -14,11 +14,14 @@ import {
 } from 'react'
 
 import { useAppAuth } from '../../hooks/useAppAuth'
-import { queryClient, queryKeys } from '../../lib/query-client'
+import { type GithubSyncPage, queryClient, queryKeys } from '../../lib/query-client'
+import { GithubCommentSchema } from '../../schemas/github-comment'
 import { getErrorMessage } from '../../utils/errors'
 import { type GithubSelectedRepository } from '../storage/config'
 import { useStorage } from '../storage/useStorage'
+import { auth } from '../tauri/auth-client'
 import { createGithubClient } from './client'
+import { commitGithubComments, disableRemovedGithubTriggers, fetchGithubCommentBatches } from './comment-triggers'
 import { getGithubWorkItemSyncIntervalMilliseconds, type GithubWorkItemSyncIntervalOption } from './sync-settings'
 import { type GithubViewer, githubWorkItemCache, normalizeGithubScopeSignature } from './work-item-cache'
 import { normalizeGithubUsername } from './work-item-filters'
@@ -105,29 +108,25 @@ export async function ensureGithubViewer(signal?: AbortSignal) {
   }
 
   const lifecycle = githubWorkItemCache.getLifecycle()
-  return queryClient.fetchQuery({
+  const { data } = await queryClient.fetchQuery({
     queryKey: queryKeys.github.viewer({ params: { lifecycle } }),
-    queryFn: async ({ signal: querySignal }) => {
+    queryFn: async context => {
       const github = await createGithubClient()
-      throwIfAborted(querySignal)
-      const response = await github.rest.users.getAuthenticated({
-        request: { signal: querySignal },
-      })
-      const data = response?.data
-      if (!data || typeof data.id !== 'number' || typeof data.login !== 'string' || !data.login) {
+      throwIfAborted(context.signal)
+      const response = await github.rest.users.getAuthenticated({ request: { signal: context.signal } })
+      const { data } = response
+      if (!data || typeof data.id !== 'number' || typeof data.login !== 'string' || !data.login)
         throw new Error('Invalid GitHub viewer response')
-      }
-      return githubWorkItemCache.setViewer(
-        {
-          avatarUrl: data.avatar_url ?? null,
-          id: data.id,
-          login: data.login,
-        },
-        lifecycle,
-      )
+      return response
     },
+    gcTime: 0,
     staleTime: Infinity,
   })
+  throwIfAborted(signal)
+  return githubWorkItemCache.setViewer(
+    { avatarUrl: data.avatar_url ?? null, id: data.id, login: data.login },
+    lifecycle,
+  )
 }
 
 function useGithubSyncData() {
@@ -182,7 +181,7 @@ function useGithubSyncData() {
   const viewerQuery = useQuery({
     enabled: githubAuthenticated,
     queryKey: queryKeys.github.viewer(),
-    queryFn: ({ signal }) => ensureGithubViewer(signal),
+    queryFn: context => ensureGithubViewer(context.signal),
     staleTime: Infinity,
   })
   const syncQuery = useQuery(
@@ -208,34 +207,29 @@ function useGithubSyncData() {
     },
     repositoriesError,
     repositoriesLoaded,
+    repositories: githubAuthenticated && repositoriesLoaded && !repositoriesError ? sortedRepositories : undefined,
     syncNow,
     syncing: syncQuery.isFetching,
     viewer,
   }
 }
 
-export function githubWorkItemSyncQueryOptions({
-  enabled,
-  interval,
-  repositories,
-  repositorySignature,
-}: {
+type GithubSyncQueryOptions = {
   enabled: boolean
   interval: GithubWorkItemSyncIntervalOption
   repositories: GithubSelectedRepository[]
   repositorySignature: string
-}) {
+}
+
+export function githubWorkItemSyncQueryOptions(options: GithubSyncQueryOptions) {
+  const { enabled, interval, repositories, repositorySignature } = options
   return queryOptions({
     queryKey: queryKeys.github.workItemSync({
       params: {
         repositories: repositorySignature,
       },
     }),
-    queryFn: ({ signal }) =>
-      syncGithubWorkItems({
-        repositories,
-        signal,
-      }),
+    queryFn: context => syncGithubWorkItems({ repositories, signal: context.signal }),
     enabled,
     refetchInterval: getGithubWorkItemSyncIntervalMilliseconds(interval),
     staleTime: () => (githubWorkItemCache.matchesCommitted(repositorySignature) ? 60_000 : 0),
@@ -275,6 +269,14 @@ export async function withGithubSessionChange<T>(operation: () => Promise<T>) {
   }
 }
 
+export function disconnectGithub() {
+  return withGithubSessionChange(async () => {
+    await disableRemovedGithubTriggers([])
+    await auth.disconnectGithub()
+    return clearSyncedGithubWorkItems()
+  })
+}
+
 export async function clearSyncedGithubWorkItems() {
   const count = await githubWorkItemCache.clear()
   await queryClient.cancelQueries({ queryKey: queryKeys.github.all })
@@ -282,11 +284,8 @@ export async function clearSyncedGithubWorkItems() {
   return count
 }
 
-export async function syncGithubWorkItems({
-  maxPages = githubMaxSyncPages,
-  repositories,
-  signal,
-}: GithubWorkItemSyncOptions) {
+export async function syncGithubWorkItems(options: GithubWorkItemSyncOptions) {
+  const { maxPages = githubMaxSyncPages, repositories, signal } = options
   throwIfAborted(signal)
   const syncedAt = new Date().toISOString()
   const repositoryFullNames = repositories.map(repository => repository.fullName)
@@ -315,13 +314,49 @@ export async function syncGithubWorkItems({
 
     const viewer = await ensureGithubViewer(signal)
     githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames)
-    const github = await createGithubClient()
+    // Revalidate both lists so a cached PR page cannot cause us to skip a new comment permanently.
+    const github = await createGithubClient('no-cache')
     githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames)
 
+    function requireCurrent() {
+      throwIfAborted(signal)
+      githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames)
+    }
+    // Read comments first so a PR opened during this sync can be in the following snapshot.
+    const comments = await fetchGithubCommentBatches({
+      viewer,
+      repositories,
+      requireCurrent,
+      async load(repository, since) {
+        const page = await readGithubPaginatedPages({
+          source: { generation: syncGeneration, resource: 'comments', repositoryId: repository.id },
+          maxPages,
+          onPage: requireCurrent,
+          parseItem: item => GithubCommentSchema.parse(item),
+          requestFirstPage: pageSignal =>
+            github.rest.issues.listCommentsForRepo({
+              owner: repository.owner,
+              repo: repository.name,
+              sort: 'created',
+              direction: 'asc',
+              per_page: 100,
+              since,
+              request: { signal: pageSignal },
+            }),
+          requestNextPage: (url, pageSignal) => github.request({ method: 'GET', request: { signal: pageSignal }, url }),
+          signal,
+        })
+        return page.items
+      },
+    })
+    requireCurrent()
+
+    const observedAt = new Map<number, number>()
     for (const repository of repositories) {
       const pageResult = await readGithubPaginatedPages({
+        source: { generation: syncGeneration, resource: 'pulls', repositoryId: repository.id },
         maxPages,
-        onPage: () => githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames),
+        onPage: requireCurrent,
         parseItem: validateGithubPullRequest,
         requestFirstPage: pageSignal =>
           github.rest.pulls.list({
@@ -336,6 +371,7 @@ export async function syncGithubWorkItems({
         requestNextPage: (url, pageSignal) => github.request({ method: 'GET', request: { signal: pageSignal }, url }),
         signal,
       })
+      observedAt.set(repository.id, pageResult.observedAt ?? Date.now())
       totalPagesFetched += pageResult.pagesFetched
 
       for (const pullRequest of pageResult.items) {
@@ -365,8 +401,9 @@ export async function syncGithubWorkItems({
     }
 
     const mentionsResult = await readGithubPaginatedPages({
+      source: { generation: syncGeneration, resource: 'mentions' },
       maxPages,
-      onPage: () => githubWorkItemCache.requireCurrent(syncGeneration, repositoryFullNames),
+      onPage: requireCurrent,
       parseItem: validateGithubMentionedIssue,
       requestFirstPage: pageSignal =>
         github.rest.issues.list({
@@ -405,6 +442,23 @@ export async function syncGithubWorkItems({
     const syncedWorkItems = [...syncedWorkItemsById.values()]
     const upsertResult = await githubWorkItemCache.replace(syncedWorkItems, syncGeneration, scope, viewer)
 
+    for (const batch of comments) {
+      try {
+        await commitGithubComments({
+          batch,
+          viewer,
+          observedAt: observedAt.get(batch.repository.id) ?? Date.now(),
+          findPr: number =>
+            syncedWorkItemsById.get(getGithubWorkItemId(batch.repository.fullName, 'pullRequest', number)),
+          requireCurrent,
+          signal,
+        })
+      } catch {
+        requireCurrent()
+        console.warn('[paseo] Could not save GitHub comment progress. Retrying on the next sync.')
+      }
+    }
+
     const result = {
       itemsDeleted: upsertResult.deleted,
       itemsStored: upsertResult.stored,
@@ -428,17 +482,15 @@ export async function syncGithubWorkItems({
   }
 }
 
-export async function fetchClosedGithubPullRequestsPage({
-  pageParam,
-  repositories,
-  signal,
-  viewerId,
-}: {
+type GithubClosedPageOptions = {
   pageParam: GithubClosedPullRequestsPageParam
   repositories: GithubSelectedRepository[]
   signal?: AbortSignal
   viewerId: number
-}) {
+}
+
+export async function fetchClosedGithubPullRequestsPage(options: GithubClosedPageOptions) {
+  const { pageParam, repositories, signal, viewerId } = options
   throwIfAborted(signal)
   const lifecycle = githubWorkItemCache.getLifecycle()
   if (githubWorkItemCache.getViewer()?.id !== viewerId) {
@@ -470,7 +522,8 @@ export async function fetchClosedGithubPullRequestsPage({
   })
 
   const fetchedThisPage = new Set<string>()
-  const refillRepo = async (state: (typeof repoStates)[number]) => {
+  type RepositoryPageState = (typeof repoStates)[number]
+  async function refillRepo(state: RepositoryPageState) {
     if (state.buffer.length > 0 || fetchedThisPage.has(state.repository.fullName)) return
     if (state.initialized && !state.nextUrl) return
     throwIfAborted(signal)
@@ -500,7 +553,7 @@ export async function fetchClosedGithubPullRequestsPage({
       .map(pullRequest => ({ pullRequest, repository: state.repository }))
       .sort(compareClosedPullRequestEntries)
 
-    const nextUrl = parseGithubNextPageUrl(getResponseLinkHeader(response))
+    const nextUrl = parseGithubNextPageUrl(getResponseHeader(response, 'link'))
     if (nextUrl && state.seenNextUrls.includes(nextUrl)) {
       throw new Error('Repeated GitHub pagination link')
     }
@@ -575,36 +628,45 @@ export function toClosedGithubWorkItem(entry: RawGithubClosedPullRequest) {
   })
 }
 
-async function readGithubPaginatedPages<T>({
-  maxPages,
-  onPage,
-  parseItem,
-  requestFirstPage,
-  requestNextPage,
-  signal,
-}: {
+type GithubPaginationOptions<T> = {
+  source: GithubSyncPage
   maxPages: number
   onPage?: () => void
   parseItem: (item: unknown) => T
   requestFirstPage: (signal?: AbortSignal) => Promise<unknown>
   requestNextPage: (url: string, signal?: AbortSignal) => Promise<unknown>
   signal?: AbortSignal
-}) {
+}
+
+async function readGithubPaginatedPages<T>(options: GithubPaginationOptions<T>) {
+  const { source, maxPages, onPage, parseItem, requestFirstPage, requestNextPage, signal } = options
   const items: T[] = []
   const seenNextUrls = new Set<string>()
   let nextUrl: string | null = null
   let pagesFetched = 0
+  let observedAt: number | undefined
 
   while (true) {
     throwIfAborted(signal)
-    const response = nextUrl === null ? await requestFirstPage(signal) : await requestNextPage(nextUrl, signal)
+    // The parent sync owns retries and cancellation. Discard raw pages after each read.
+    const response = await queryClient.fetchQuery({
+      queryKey: queryKeys.github.syncPage(source, pagesFetched + 1),
+      queryFn: () => (nextUrl === null ? requestFirstPage(signal) : requestNextPage(nextUrl, signal)),
+      retry: false,
+      networkMode: 'always',
+      gcTime: 0,
+    })
     throwIfAborted(signal)
 
+    if (!pagesFetched) {
+      const date = getResponseHeader(response, 'date')
+      observedAt = (typeof date === 'string' && Date.parse(date)) || Date.now()
+    }
     items.push(...readValidatedPageItems(response, parseItem))
     pagesFetched++
     onPage?.()
 
-    const candidateNextUrl = parseGithubNextPageUrl(getResponseLinkHeader(response))
+    const candidateNextUrl = parseGithubNextPageUrl(getResponseHeader(response, 'link'))
     if (!candidateNextUrl) break
     if (seenNextUrls.has(candidateNextUrl)) throw new Error('Repeated GitHub pagination link')
     if (pagesFetched >= maxPages) throw new Error('GitHub pagination exceeded page limit')
@@ -612,7 +674,7 @@ async function readGithubPaginatedPages<T>({
     nextUrl = candidateNextUrl
   }
 
-  return { items, pagesFetched }
+  return { items, pagesFetched, observedAt }
 }
 
 function readValidatedPageItems<T>(response: unknown, parseItem: (item: unknown) => T) {
@@ -622,10 +684,11 @@ function readValidatedPageItems<T>(response: unknown, parseItem: (item: unknown)
   return response.data.map(parseItem)
 }
 
-function getResponseLinkHeader(response: unknown) {
+function getResponseHeader(response: unknown, name: 'link' | 'date') {
   if (!response || typeof response !== 'object' || !('headers' in response)) return undefined
   const headers = (response as { headers?: Record<string, unknown> }).headers
-  return headers && typeof headers === 'object' ? (headers.link ?? headers.Link) : undefined
+  if (!headers || typeof headers !== 'object') return undefined
+  return headers[name] ?? headers[name === 'link' ? 'Link' : 'Date']
 }
 
 function parseGithubNextPageUrl(linkHeader: unknown) {
@@ -707,17 +770,15 @@ function mergeGithubWorkItemInvolvementReasons(...reasonGroups: Array<GithubWork
   return (['reviewRequested', 'mentioned'] as const).filter(reason => reasons.has(reason))
 }
 
-function toSyncedGithubPullRequest({
-  involvementReasons = [],
-  pullRequest,
-  repository,
-  syncedAt,
-}: {
+type GithubPullRequestOptions = {
   involvementReasons?: GithubWorkItemInvolvementReason[]
   pullRequest: GithubPullRequest
   repository: GithubSelectedRepository
   syncedAt: string
-}) {
+}
+
+function toSyncedGithubPullRequest(options: GithubPullRequestOptions) {
+  const { involvementReasons = [], pullRequest, repository, syncedAt } = options
   const labels = (pullRequest.labels ?? []).flatMap(label => {
     const name = typeof label === 'string' ? label : label.name
     return name ? [{ name }] : []

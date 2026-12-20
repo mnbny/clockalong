@@ -4,7 +4,7 @@ import { getTauriGithubAccessToken } from './auth'
 
 const githubApiVersion = '2026-03-10'
 
-export async function createGithubClient() {
+export async function createGithubClient(cache: RequestCache = 'default') {
   const { accessToken } = await getTauriGithubAccessToken()
 
   if (!accessToken) {
@@ -15,6 +15,7 @@ export async function createGithubClient() {
     auth: accessToken,
     userAgent: 'Clockalong',
     request: {
+      fetch: (url: string, init: RequestInit) => fetch(url, { ...init, cache }),
       headers: {
         'X-GitHub-Api-Version': githubApiVersion,
       },

@@ -38,6 +38,12 @@ type GithubWorkItemSyncQueryParams = {
   repositories: string
 }
 
+export type GithubSyncPage = {
+  generation: number
+  resource: 'comments' | 'pulls' | 'mentions'
+  repositoryId?: number
+}
+
 type GithubClosedPullRequestsQueryParams = {
   repositories: string
   viewerId: number
@@ -101,6 +107,7 @@ export const queryKeys = {
     repositories: ['github', 'repositories'] as const,
     viewer: (keys?: QueryKeySegments<GithubViewerQueryParams>) =>
       ['github', 'viewer', ...spreadQueryKeySegments(keys)] as const,
+    syncPage: (source: GithubSyncPage, page: number) => ['github', 'sync-page', source, page] as const,
     workItemSync: (keys?: QueryKeySegments<GithubWorkItemSyncQueryParams>) =>
       ['github', 'work-item-sync', ...spreadQueryKeySegments(keys)] as const,
   },
