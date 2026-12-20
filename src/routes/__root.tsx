@@ -8,6 +8,7 @@ import { useAppUpdates } from '../hooks/useAppUpdates'
 import { useDevTools } from '../hooks/useDevTools'
 import { useMcpServerBridge } from '../hooks/useMcpServerBridge'
 import { useMenuBar } from '../hooks/useMenuBar'
+import { usePaseoAutomation } from '../hooks/usePaseoAutomation'
 import { useTelegramNotificationSnooze } from '../hooks/useTelegramNotificationSnooze'
 import { app } from '../services/tauri/app-client'
 
@@ -21,6 +22,7 @@ function RootLayout() {
   useAppUpdates()
   useMcpServerBridge()
   useMenuBar()
+  usePaseoAutomation()
 
   useEffect(() => {
     void app.showWindow().catch(error => console.warn('Could not show app window:', error))

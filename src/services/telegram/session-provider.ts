@@ -6,7 +6,6 @@ import { createContext, createElement, useContext, useEffect, useMemo, useRef, u
 
 import { appToast } from '../../components/AppToaster'
 import { useAppInit } from '../../hooks/useAppInit'
-import { usePaseoAutomation } from '../../hooks/usePaseoAutomation'
 import { Consts } from '../../lib/consts'
 import { db } from '../db'
 import { preparePaseoRuns } from '../paseo/automation'
@@ -36,7 +35,6 @@ function useTelegramData() {
   const [notificationError, setNotificationError] = useState(false)
   const collector = useRef<TelegramNotificationCollector | null>(null)
   const chatReady = chatState.chat?.isReady
-  usePaseoAutomation(identity?.scope, !!chatReady)
 
   useEffect(() => {
     setNotificationError(false)

@@ -6,9 +6,12 @@ import { useEffect } from 'react'
 import { Consts } from '../lib/consts'
 import { queryKeys } from '../lib/query-client'
 import { db } from '../services/db'
+import { useGithubSync } from '../services/github/sync'
 import { dispatchPaseoRuns } from '../services/paseo/automation'
+import { githubTriggerScope } from '../services/paseo/triggers'
 import { storage } from '../services/storage/config'
 import { paseo } from '../services/tauri/paseo-client'
+import { useTelegram } from '../services/telegram/session-provider'
 
 export function usePaseoStatus() {
   return useQuery({
@@ -20,15 +23,22 @@ export function usePaseoStatus() {
   })
 }
 
-export function usePaseoAutomation(scope: string | undefined, ready: boolean) {
+export function usePaseoAutomation() {
   usePaseoStatus()
+  const telegram = useTelegram()
+  const telegramScope = telegram.chat?.isReady ? telegram.notifications.store?.scope : undefined
+  const { viewer, repositories } = useGithubSync()
   useEffect(() => {
     // Development builds never launch automatic runs; their queue can hold messages the installed app already handled.
-    if (Consts.dev || !scope || !ready || !isTauri()) return
+    if (Consts.dev || !isTauri()) return
+    const scopes = {
+      telegram: telegramScope,
+      github: viewer ? repositories?.map(repo => githubTriggerScope(viewer.id, repo.id)) : undefined,
+    }
     let active = true
     let unlisten: (() => void) | undefined
-    const drain = () => {
-      void dispatchPaseoRuns(scope, () => active).catch(() => {
+    function drain() {
+      void dispatchPaseoRuns(scopes, () => active).catch(() => {
         console.warn('[paseo] Could not process saved trigger executions.')
       })
     }
@@ -48,5 +58,5 @@ export function usePaseoAutomation(scope: string | undefined, ready: boolean) {
       subscription.unsubscribe()
       unlisten?.()
     }
-  }, [scope, ready])
+  }, [telegramScope, viewer, repositories])
 }
