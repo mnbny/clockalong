@@ -11,6 +11,7 @@ catalog:
   '@fontsource-variable/intel-one-mono': 5.2.2
   '@fontsource-variable/oxanium': 5.2.8
   '@hookform/resolvers': 5.4.0
+  '@lezer/markdown': 1.8.3
   '@linear/sdk': 87.0.0
   '@mantine/hooks': 9.4.0
   '@mtcute/web': 0.32.4

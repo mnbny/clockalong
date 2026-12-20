@@ -52,6 +52,7 @@
     "@fontsource-variable/intel-one-mono": "catalog:",
     "@fontsource-variable/oxanium": "catalog:",
     "@hookform/resolvers": "catalog:",
+    "@lezer/markdown": "catalog:",
     "@linear/sdk": "catalog:",
     "@mantine/hooks": "catalog:",
     "@mtcute/web": "catalog:",
