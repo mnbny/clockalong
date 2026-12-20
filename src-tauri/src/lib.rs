@@ -1,3 +1,4 @@
+mod app_downloads;
 mod app_initialization;
 mod app_logs;
 mod auth;
@@ -109,6 +110,7 @@ pub fn run() {
             paseo::paseo_models,
             paseo::paseo_execute,
             paseo::paseo_execute_sample,
+            app_downloads::app_save_download,
             app_logs::app_clear_log_file,
             app_logs::app_read_log_file,
             app_initialization::app_get_initialization_state,
