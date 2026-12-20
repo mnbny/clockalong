@@ -12,6 +12,12 @@ The Clockify widget shows the running timer and summary time and value for today
 
 Entries appear newest first by start time. Today shows the full cached list. Week and Month use pagination. When the user changes periods or pages, the app uses the local cache and does not refresh Clockify. Cached entries can cover less history than the summary reports.
 
+Grouped shows the same entries as Month in one list without pagination. Each work item starts collapsed and shows its total duration and entry count. Users can expand each section independently. The most recent entry sets the section title.
+
+By default, Grouped lists work items with the most recent activity first. Users can sort work items by recency, entry count, or total duration in either direction. Duration includes elapsed time on the active timer. Entries within each section stay in order from newest to oldest.
+
+Each entry belongs to one group. Clockalong uses the first valid Linear or GitHub reference in the description. For entries without a reference, Clockalong matches the description within the same Clockify project and task. Grouping changes only the display and keeps the original entries intact.
+
 The app header owns manual tracking sync and its activity indicator. Individual widgets do not provide separate refresh buttons.
 
 ## Concurrent agent timers
