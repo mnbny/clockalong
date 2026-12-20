@@ -9,6 +9,7 @@ import {
 } from '../../../src/services/clockify/overlaps'
 import { getClockifyPeriodRange } from '../../../src/services/clockify/ranges'
 import { buildMcpSnapshot } from '../../../src/services/mcp/snapshot'
+import { groupClockifyEntriesByWork, orderClockifyWorkGroups } from '../../../src/utils/clockify-entry-groups'
 
 function row(
   id: string,
@@ -39,6 +40,59 @@ test.each([
     expect([range.start.toISOString(), range.end.toISOString()]).toEqual([start, end])
   },
 )
+
+test('the monthly list combines renamed work, keeps repositories distinct and counts each entry once', () => {
+  const entries = [
+    row('new', '2026-03-08T09:45:00Z', '2026-03-08T10:15:00Z', 'New title [ref:linear:dev:ENG-7]'),
+    row('review', '2026-03-07T14:00:00Z', '2026-03-07T14:20:00Z', 'Review [ref:github:dev/app:pr:7]'),
+    row('other', '2026-03-06T11:00:00Z', '2026-03-06T11:15:00Z', 'Review [ref:github:dev/api:pr:7]'),
+    row('old', '2026-03-05T11:00:00Z', '2026-03-05T12:00:00Z', 'Old [ref:linear:DEV:eng-7] [ref:github:dev/app:pr:7]'),
+    row('pr', '2026-03-02T11:00:00Z', '2026-03-02T11:10:00Z', 'Fixes [ref:github:Dev/App:pr:7]'),
+  ]
+
+  const groups = groupClockifyEntriesByWork(entries, null)
+  expect(groups.map(group => [group.title, group.completedMs, group.entries.map(item => item.id)])).toEqual([
+    ['New title', 5_400_000, ['new', 'old']],
+    ['Review', 1_800_000, ['review', 'pr']],
+    ['Review', 900_000, ['other']],
+  ])
+
+  const byCount = orderClockifyWorkGroups(groups, { by: 'entries', direction: 'asc' })
+  expect(byCount.groups.map(group => group.entries[0].id)).toEqual(['other', 'new', 'review'])
+  const oldest = orderClockifyWorkGroups(groups, { by: 'recency', direction: 'asc' })
+  expect(oldest.groups.map(group => group.entries.map(item => item.id))).toEqual([
+    ['other'],
+    ['review', 'pr'],
+    ['new', 'old'],
+  ])
+})
+
+test('unlinked entries group by description within a project and task, and only the active timer accrues time', () => {
+  const active = row('active', '2026-03-05T13:00:00Z', undefined, '  Review  ')
+  const stale = row('stale', '2026-03-05T12:00:00Z', undefined, 'Review')
+  const task = row('task', '2026-03-05T10:00:00Z', '2026-03-05T10:10:00Z', 'Review')
+  task.entry.taskId = 'task'
+  const project = row('project', '2026-03-05T09:00:00Z', '2026-03-05T09:15:00Z', 'Review')
+  project.entry.projectId = 'other'
+  const done = row('done', '2026-03-04T09:00:00Z', '2026-03-04T09:05:00Z', 'Review')
+
+  const groups = groupClockifyEntriesByWork([active, stale, task, project, done], active.id)
+  expect(groups.map(group => group.entries.map(item => item.id))).toEqual([
+    ['active', 'stale', 'done'],
+    ['task'],
+    ['project'],
+  ])
+  expect(groups[0]).toMatchObject({ completedMs: 300_000, runningSince: active.startedAt })
+
+  const now = Date.parse('2026-03-05T13:08:00Z')
+  const duration = { by: 'duration', direction: 'desc' } as const
+  const order = orderClockifyWorkGroups(groups, duration, now)
+  expect(order.groups.map(group => group.entries[0].id)).toEqual(['project', 'active', 'task'])
+  expect(order.nextChangeAt).toBeLessThan(Date.parse('2026-03-05T13:10:01Z'))
+  const updated = orderClockifyWorkGroups(groups, duration, order.nextChangeAt)
+  expect(updated.groups.map(group => group.entries[0].id)).toEqual(['active', 'project', 'task'])
+  expect(updated.nextChangeAt).toBeUndefined()
+})
 
 test('overlap detection excludes running and adjacent entries and cascades shifted fixes preserving durations', () => {
   const rows: TimeEntryWithRatesDtoV1[] = [
