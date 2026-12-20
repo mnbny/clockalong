@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
 import { IconAlertTriangle, IconCheck, IconInfoCircle, IconX } from '@tabler/icons-react'
+import { revealItemInDir } from '@tauri-apps/plugin-opener'
 import { toast, Toaster } from 'sonner'
 
 type AppToastLevel = 'error' | 'info' | 'success' | 'warning'
@@ -19,10 +20,29 @@ export function AppToaster() {
 }
 
 export const appToast = {
+  downloaded: showDownloadToast,
   error: (message: ReactNode, options?: AppToastOptions) => showAppToast('error', message, options),
   info: (message: ReactNode, options?: AppToastOptions) => showAppToast('info', message, options),
   success: (message: ReactNode, options?: AppToastOptions) => showAppToast('success', message, options),
   warning: (message: ReactNode, options?: AppToastOptions) => showAppToast('warning', message, options),
+}
+
+function showDownloadToast(message: string, path: string | undefined) {
+  if (!path) return appToast.info('Download requested')
+
+  return appToast.success(message, {
+    description: <span className="break-all">Downloads/{path.split('/').pop()}</span>,
+    action: {
+      label: 'Show in Finder',
+      async onClick() {
+        try {
+          await revealItemInDir(path)
+        } catch {
+          appToast.error('Could not show the file in Finder. Check your Downloads folder.')
+        }
+      },
+    },
+  })
 }
 
 function showAppToast(level: AppToastLevel, message: ReactNode, options?: AppToastOptions) {
