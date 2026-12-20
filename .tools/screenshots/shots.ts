@@ -456,7 +456,7 @@ export const screenshotSpecs: ScreenshotSpec[] = [
       await page.getByText('Preview with a sample comment').click()
       await page.getByLabel('Sample PR', { exact: true }).selectOption('helios-ai/eval-harness:pullRequest:412')
       await page.getByLabel('Sample commenter').fill('mpark')
-      await page.getByLabel('Sample GitHub comment').fill('@mhenderson <@paseo:pr-review> Focus: tokenizer diffs')
+      await page.getByLabel('Sample GitHub comment').fill('@mhenderson <!paseo:pr-review> Focus: tokenizer diffs')
       await page.getByRole('button', { name: 'Test match' }).click()
       await page.getByText('Matched.', { exact: true }).waitFor({ state: 'visible' })
       await page.evaluate(() => {
