@@ -20,7 +20,7 @@ import { getGithubWorkItemSyncIntervalLabel } from '../services/github/sync-sett
 import { normalizeGithubUsername } from '../services/github/work-item-filters'
 import { queryGithubAuthors, queryGithubWorkItems } from '../services/github/work-item-queries'
 import { reconcilePaseoCaptures } from '../services/paseo/captures'
-import { matchPaseoTrigger } from '../services/paseo/matcher'
+import { matchPaseoTrigger, paseoMarkerExample } from '../services/paseo/matcher'
 import {
   exportPaseoTrigger,
   githubTriggerScope,
@@ -314,7 +314,7 @@ export function PaseoSettings() {
               ? 'Choose a project and agent to finish setup'
               : [
                   trigger.source === 'github' ? githubDescription(trigger) : 'Telegram',
-                  trigger.marker ? `<@paseo:${trigger.marker}>` : trigger.pattern,
+                  trigger.marker ? paseoMarkerExample(trigger.source, trigger.marker) : trigger.pattern,
                 ].join(' · ')
           }>
           <div className="flex items-center gap-3">
@@ -480,7 +480,8 @@ function PaseoTriggerForm(props: PaseoTriggerFormProps) {
   const allowedAuthors = form.watch('allowedAuthors') ?? []
   const pattern = form.watch('pattern')
   const flags = form.watch('flags')
-  const marker = form.watch('marker')
+  const marker = form.watch('marker').trim()
+  const markerExample = paseoMarkerExample(source, marker || 'pr-review')
   const provider = form.watch('provider')
   const modelId = form.watch('model')
   const projectId = form.watch('projectId')
@@ -823,8 +824,8 @@ function PaseoTriggerForm(props: PaseoTriggerFormProps) {
           error={form.formState.errors.marker?.message}
           hint={
             github
-              ? `With a marker like <@paseo:${marker.trim() || 'pr-review'}>, you can skip mentioning yourself. The pattern is optional.`
-              : `A marker directs a Telegram message to this trigger. Enter ${marker.trim() || 'pr-review'} here, then include <@paseo:${marker.trim() || 'pr-review'}> in the message. Leave blank to match messages by pattern alone.`
+              ? `Use ${markerExample} to avoid tagging another account. You can skip mentioning yourself and leave the pattern blank. All four prefixes work (!, #, $, @).`
+              : `Enter ${marker || 'pr-review'} here, then include ${markerExample} in the message. All four prefixes work (@, #, !, $). Leave blank to match by pattern alone.`
           }>
           <input
             className={cx(
@@ -1187,9 +1188,7 @@ function PaseoTriggerForm(props: PaseoTriggerFormProps) {
                 aria-invalid={previewResult?.status === 'error'}
                 aria-describedby="paseo-preview-hint"
                 aria-label={github ? 'Sample GitHub comment' : 'Sample Telegram message'}
-                placeholder={
-                  github && viewer ? `@${viewer.login} ${marker ? '<@paseo:' + marker + '>' : ''}` : undefined
-                }
+                placeholder={github && viewer ? `@${viewer.login}${marker ? ' ' + markerExample : ''}` : undefined}
                 value={sample}
                 onChange={event => setSample(event.target.value)}
               />
