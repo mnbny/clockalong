@@ -3,6 +3,7 @@ import type { TimeEntryWithRatesDtoV1 } from '../services/clockify/generated/clo
 import { formatCurrency } from '@automattic/format-currency'
 import {
   IconArrowsJoin,
+  IconBrandGithub,
   IconCalendarDue,
   IconCalendarMonth,
   IconCalendarWeek,
@@ -12,12 +13,14 @@ import {
   IconPencil,
   IconPlayerPlay,
   IconPlayerStop,
+  IconSortAscending,
+  IconSortDescending,
   IconTrash,
   IconWand,
 } from '@tabler/icons-react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import humanizeDuration from 'humanize-duration'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import { useStopwatch } from 'react-timer-hook'
 
 import { useDexieQuery } from '../hooks/useDexieQuery'
@@ -29,7 +32,7 @@ import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { clockifyEntriesInRange } from '../services/clockify/entry-queries'
 import { fixClockifyMonthOverlaps } from '../services/clockify/overlap-repair'
 import { hasCompletedClockifyTimeEntryOverlap } from '../services/clockify/overlaps'
-import { type ClockifyPeriod, getClockifyMonthRange, getClockifyPeriodRange } from '../services/clockify/ranges'
+import { getClockifyMonthRange, getClockifyPeriodRange } from '../services/clockify/ranges'
 import { cacheClockifyEntryResult, type SyncedClockifyTimeEntry } from '../services/clockify/sync'
 import {
   createClockifyTimeEntryFromEntry,
@@ -42,17 +45,27 @@ import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
 import { useStorage } from '../services/storage/useStorage'
 import { removeClockifyTimerReference } from '../services/tracking/store'
+import {
+  type ClockifyGroupSort,
+  type ClockifyWorkGroup,
+  groupClockifyEntriesByWork,
+  orderClockifyWorkGroups,
+} from '../utils/clockify-entry-groups'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 import { ClockifyEntryTimeDialog } from './ClockifyEntryTimeDialog'
 import { ConcurrentTimers } from './ConcurrentTimers'
 import { ClockifyIcon } from './icons/ClockifyIcon'
+import { LinearIcon } from './icons/LinearIcon'
 
 const clockifyReportPeriods = [
   { id: 'today', label: 'Today', dateRangeType: 'TODAY' },
   { id: 'week', label: 'Week', dateRangeType: 'THIS_WEEK' },
   { id: 'month', label: 'Month', dateRangeType: 'THIS_MONTH' },
 ] as const
+const clockifyEntryViews = [...clockifyReportPeriods, { id: 'grouped', label: 'Grouped' }] as const
+type ClockifyEntryView = (typeof clockifyEntryViews)[number]['id']
+
 const emptyClockifyEntries: SyncedClockifyTimeEntry[] = []
 const clockifyEntryPageSize = 15
 const formatShortDuration = humanizeDuration.humanizer({
@@ -81,7 +94,8 @@ export function ClockifyWidget() {
   const [collapseChunkMinutes] = useStorage('clockifyCollapseChunkMinutes')
   const [collapseExcludeInvoiced] = useStorage('clockifyCollapseExcludeInvoiced')
   const [entriesVisible, setEntriesVisible] = useState(false)
-  const [entryTablePeriod, setEntryTablePeriod] = useState<ClockifyPeriod>('today')
+  const [entryView, setEntryView] = useState<ClockifyEntryView>('today')
+  const [groupSort, setGroupSort] = useState<ClockifyGroupSort>({ by: 'recency', direction: 'desc' })
   const [editingEntry, setEditingEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
   const [deletingEntry, setDeletingEntry] = useState<SyncedClockifyTimeEntry | null>(null)
   const [manualEntry, setManualEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
@@ -201,7 +215,7 @@ export function ClockifyWidget() {
     })),
   })
   const entryTableRange = getClockifyPeriodRange(
-    entryTablePeriod,
+    entryView === 'grouped' ? 'month' : entryView,
     new Date(),
     userQuery.data?.settings?.timeZone,
     userQuery.data?.settings?.weekStart,
@@ -396,7 +410,7 @@ export function ClockifyWidget() {
 
   return (
     <>
-      <section className="card card-border bg-base-200/10 dark:bg-base-200/40">
+      <section className="card card-border bg-base-200/10 dark:bg-base-200/40 min-w-0">
         <div className="card-body gap-0 p-0">
           <header className="border-base-content/5 flex min-w-0 items-center justify-between gap-4 border-b px-4 py-3">
             <div className="flex min-w-0 items-center gap-4">
@@ -548,17 +562,19 @@ export function ClockifyWidget() {
           {entriesVisible &&
             !entryReadError &&
             (entryTableEntriesQuery.data ? (
-              <ClockifyEntriesTable
-                key={JSON.stringify([userQuery.data?.id, selectedWorkspace?.id, entryTablePeriod, entryTableRange])}
+              <ClockifyEntries
+                key={JSON.stringify([userQuery.data?.id, selectedWorkspace?.id, entryView, entryTableRange])}
                 activeEntryId={runningEntry?.id ?? null}
                 entries={entryTableSyncedEntries}
-                period={entryTablePeriod}
+                view={entryView}
+                groupSort={groupSort}
+                onGroupSortChange={setGroupSort}
                 pending={entryTableEntriesQuery.isPending}
                 timeZone={userQuery.data?.settings?.timeZone}
                 onEdit={setEditingEntry}
                 onDelete={setDeletingEntry}
                 onAddTime={setManualEntry}
-                onPeriodChange={setEntryTablePeriod}
+                onViewChange={setEntryView}
                 onResume={entry => resumeClockifyEntryMutation.mutate(entry)}
                 onStop={entry => stopRunningEntryMutation.mutate(entry)}
                 resumingEntryId={
@@ -672,37 +688,45 @@ function truncateLogText(value: string | undefined, maxLength = 140) {
   return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value
 }
 
-function ClockifyEntriesTable({
-  activeEntryId,
-  entries,
-  period,
-  pending,
-  timeZone,
-  onEdit,
-  onDelete,
-  onPeriodChange,
-  onAddTime,
-  onResume,
-  onStop,
-  resumingEntryId,
-  stoppingEntryId,
-}: {
+type ClockifyEntryControls = {
   activeEntryId: string | null
-  entries: SyncedClockifyTimeEntry[]
-  period: ClockifyPeriod
-  pending: boolean
   timeZone?: string
   onEdit: (entry: TimeEntryWithRatesDtoV1) => void
   onDelete: (entry: SyncedClockifyTimeEntry) => void
-  onPeriodChange: (period: ClockifyPeriod) => void
   onAddTime: (entry: TimeEntryWithRatesDtoV1) => void
   onResume: (entry: TimeEntryWithRatesDtoV1) => void
   onStop: (entry: TimeEntryWithRatesDtoV1) => void
   resumingEntryId: string | null | undefined
   stoppingEntryId: string | null | undefined
-}) {
+}
+
+type ClockifyEntriesProps = ClockifyEntryControls & {
+  entries: SyncedClockifyTimeEntry[]
+  view: ClockifyEntryView
+  groupSort: ClockifyGroupSort
+  onGroupSortChange: (sort: ClockifyGroupSort) => void
+  pending: boolean
+  onViewChange: (view: ClockifyEntryView) => void
+}
+
+function ClockifyEntries(props: ClockifyEntriesProps) {
+  const { entries, view, groupSort, onGroupSortChange, pending, onViewChange, ...controls } = props
+  const { activeEntryId } = controls
+  // A pending range read can still contain rows from the previous view.
+  const workGroups = useMemo(
+    () => (view === 'grouped' && !pending ? groupClockifyEntriesByWork(entries, activeEntryId) : null),
+    [entries, view, pending, activeEntryId],
+  )
+  const { groups, nextChangeAt } = workGroups ? orderClockifyWorkGroups(workGroups, groupSort) : { groups: null }
+  const [, refreshOrder] = useReducer(value => value + 1, 0)
+  useEffect(() => {
+    if (nextChangeAt === undefined) return
+    const timer = window.setTimeout(refreshOrder, nextChangeAt - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [nextChangeAt])
+
   const [page, setPage] = useState(0)
-  const paginated = period !== 'today'
+  const paginated = view === 'week' || view === 'month'
   const lastPage = paginated ? Math.max(0, Math.ceil(entries.length / clockifyEntryPageSize) - 1) : 0
   const currentPage = Math.min(page, lastPage)
   const visibleEntries = paginated
@@ -713,115 +737,47 @@ function ClockifyEntriesTable({
   }, [page, lastPage])
 
   return (
-    <div className="border-base-content/5 grid gap-3 border-t px-4 py-3">
-      <div className="flex justify-end">
-        <div className="join" role="group" aria-label="Clockify entry date range">
-          {clockifyReportPeriods.map(option => (
+    <div className="border-base-content/5 grid grid-cols-1 gap-3 border-t px-4 py-3" aria-busy={pending}>
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {view === 'grouped' && <ClockifyGroupSortControls sort={groupSort} onChange={onGroupSortChange} />}
+        <div className="join" role="group" aria-label="Clockify entry view">
+          {clockifyEntryViews.map(option => (
             <button
               key={option.id}
-              className={period === option.id ? 'btn btn-primary btn-sm join-item' : 'btn btn-sm join-item'}
+              className={view === option.id ? 'btn btn-primary btn-sm join-item' : 'btn btn-sm join-item'}
               type="button"
-              aria-pressed={period === option.id}
-              onClick={() => onPeriodChange(option.id)}>
+              aria-pressed={view === option.id}
+              onClick={() => onViewChange(option.id)}>
               {option.label}
             </button>
           ))}
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="table-zebra table-sm table w-full table-fixed">
-          <colgroup>
-            <col className="w-12" />
-            <col className="w-full" />
-            <col className="w-48" />
-            <col className="w-24" />
-            <col className="w-20" />
-          </colgroup>
-          <thead>
-            <tr>
-              <th className="w-12 min-w-12 text-center">
-                <span className="sr-only">Track time</span>
-              </th>
-              <th className="w-full min-w-0">Entry</th>
-              <th className="whitespace-nowrap">{period === 'today' ? 'Time' : 'Date & time'}</th>
-              <th className="whitespace-nowrap">Duration</th>
-              <th className="w-20 min-w-20 text-center">
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {visibleEntries.length ? (
-              visibleEntries.map(syncedEntry => (
-                <tr key={syncedEntry.id}>
-                  <td className="w-12 min-w-12 text-center">
-                    <ClockifyEntryTrackingButton
-                      active={syncedEntry.id === activeEntryId}
-                      entry={syncedEntry.entry}
-                      onAddTime={onAddTime}
-                      onResume={onResume}
-                      onStop={onStop}
-                      resuming={resumingEntryId === syncedEntry.id}
-                      stopping={stoppingEntryId === syncedEntry.id}
-                    />
-                  </td>
-                  <td className="w-full min-w-0" title={getClockifyTimeEntryTitle(syncedEntry.entry)}>
-                    <div className="truncate">{getClockifyTimeEntryTitle(syncedEntry.entry)}</div>
-                  </td>
-                  <td className="whitespace-nowrap tabular-nums">
-                    {formatEntryTimeRange(
-                      syncedEntry.entry.timeInterval?.start,
-                      syncedEntry.entry.timeInterval?.end,
-                      period !== 'today',
-                      timeZone,
-                    )}
-                  </td>
-                  <td className="whitespace-nowrap tabular-nums">{formatEntryDuration(syncedEntry.entry)}</td>
-                  <td className="w-20 min-w-20 text-center">
-                    <div className="flex items-center justify-center gap-1">
-                      <button
-                        className="btn btn-square btn-ghost text-primary hover:bg-primary/10 btn-xs"
-                        type="button"
-                        aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                        title="Edit entry"
-                        disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
-                        onClick={() => onEdit(syncedEntry.entry)}>
-                        <IconPencil className="size-3.5" />
-                      </button>
-                      <button
-                        className="btn btn-square btn-ghost text-error hover:bg-error/10 btn-xs"
-                        type="button"
-                        aria-label={`Delete ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                        title="Delete entry"
-                        onClick={() => onDelete(syncedEntry)}>
-                        <IconTrash className="size-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td className="text-base-content/60" colSpan={5}>
-                  No synced Clockify entries for the selected range.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {view === 'grouped' && pending ? (
+        <p role="status" className="text-base-content/60 py-2">
+          Loading this month’s entries…
+        </p>
+      ) : groups?.length ? (
+        <div className="divide-base-content/10 divide-y">
+          {groups.map(group => (
+            <ClockifyWorkSection key={group.key} group={group} controls={controls} />
+          ))}
+        </div>
+      ) : (
+        <ClockifyEntriesTable {...controls} entries={visibleEntries} includeDate={view !== 'today'} />
+      )}
       {paginated && lastPage > 0 && (
-        <div className="flex justify-end gap-2">
+        <div className="join justify-self-end" role="group" aria-label="Clockify entry pages">
           <button
-            className="btn btn-sm"
+            className="btn btn-sm join-item"
             type="button"
             disabled={pending || currentPage === 0}
             onClick={() => setPage(currentPage - 1)}>
             Previous
           </button>
           <button
-            className="btn btn-sm"
+            className="btn btn-sm join-item"
             type="button"
             disabled={pending || currentPage === lastPage}
             onClick={() => setPage(currentPage + 1)}>
@@ -829,6 +785,195 @@ function ClockifyEntriesTable({
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+type ClockifyGroupSortControlsProps = {
+  sort: ClockifyGroupSort
+  onChange: (sort: ClockifyGroupSort) => void
+}
+
+function ClockifyGroupSortControls(props: ClockifyGroupSortControlsProps) {
+  const { sort, onChange } = props
+  const descending = sort.direction === 'desc'
+  const SortIcon = descending ? IconSortDescending : IconSortAscending
+  const action = descending ? 'Sort groups ascending' : 'Sort groups descending'
+
+  return (
+    <div className="join" role="group" aria-label="Work item sorting">
+      <select
+        aria-label="Sort work items by"
+        className="select select-sm join-item w-36"
+        value={sort.by}
+        onChange={event => onChange({ ...sort, by: event.currentTarget.value as ClockifyGroupSort['by'] })}>
+        <option value="recency">Recency</option>
+        <option value="entries">Entries</option>
+        <option value="duration">Duration</option>
+      </select>
+      <button
+        type="button"
+        className="btn btn-square btn-sm join-item"
+        aria-label={action}
+        title={action}
+        onClick={() => onChange({ ...sort, direction: descending ? 'asc' : 'desc' })}>
+        <SortIcon aria-hidden="true" className="size-4" />
+      </button>
+    </div>
+  )
+}
+
+type ClockifyWorkSectionProps = {
+  group: ClockifyWorkGroup
+  controls: ClockifyEntryControls
+}
+
+function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
+  const { group, controls } = props
+  const { provider, title, entries, completedMs, runningSince } = group
+  const [expanded, setExpanded] = useState(false)
+  const Icon = provider === 'linear' ? LinearIcon : provider === 'github' ? IconBrandGithub : ClockifyIcon
+
+  return (
+    <details
+      className="collapse-arrow group collapse rounded-none"
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="collapse-title group-open:bg-base-content/5 hover:bg-base-content/5 after:text-base-content/60 flex items-center gap-3 rounded-md py-3 ps-10 pe-3 after:start-4 after:end-auto">
+        <Icon aria-hidden="true" className="text-primary size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>
+          {title}
+        </span>
+        <span className="text-base-content/60 text-xs tabular-nums">
+          {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
+        </span>
+        <span className="flex w-32 items-center justify-end gap-2 font-semibold tabular-nums">
+          {runningSince ? (
+            <>
+              <span className="status status-success" aria-label="Running" role="status" />
+              <RunningTimerElapsed start={runningSince} completedMs={completedMs} />
+            </>
+          ) : (
+            formatShortDuration(completedMs)
+          )}
+        </span>
+      </summary>
+      <div className="collapse-content px-0 pb-0">
+        {expanded && <ClockifyEntriesTable {...controls} entries={entries} includeDate />}
+      </div>
+    </details>
+  )
+}
+
+type ClockifyEntriesTableProps = ClockifyEntryControls & {
+  entries: SyncedClockifyTimeEntry[]
+  includeDate: boolean
+}
+
+function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
+  const {
+    activeEntryId,
+    entries,
+    includeDate,
+    timeZone,
+    onEdit,
+    onDelete,
+    onAddTime,
+    onResume,
+    onStop,
+    resumingEntryId,
+    stoppingEntryId,
+  } = props
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="table-zebra table-sm table w-full table-fixed">
+        <colgroup>
+          <col className="w-12" />
+          <col className="w-full" />
+          <col className={includeDate ? 'w-56' : 'w-48'} />
+          <col className="w-24" />
+          <col className="w-20" />
+        </colgroup>
+        <thead>
+          <tr>
+            <th className="w-12 min-w-12 text-center">
+              <span className="sr-only">Track time</span>
+            </th>
+            <th className="w-full min-w-0">Entry</th>
+            <th className="whitespace-nowrap">{includeDate ? 'Date & time' : 'Time'}</th>
+            <th className="whitespace-nowrap">Duration</th>
+            <th className="w-20 min-w-20 text-center">
+              <span className="sr-only">Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {entries.length ? (
+            entries.map(syncedEntry => (
+              <tr key={syncedEntry.id}>
+                <td className="w-12 min-w-12 text-center">
+                  <ClockifyEntryTrackingButton
+                    active={syncedEntry.id === activeEntryId}
+                    entry={syncedEntry.entry}
+                    onAddTime={onAddTime}
+                    onResume={onResume}
+                    onStop={onStop}
+                    resuming={resumingEntryId === syncedEntry.id}
+                    stopping={stoppingEntryId === syncedEntry.id}
+                  />
+                </td>
+                <td className="w-full min-w-0" title={getClockifyTimeEntryTitle(syncedEntry.entry)}>
+                  <div className="truncate">{getClockifyTimeEntryTitle(syncedEntry.entry)}</div>
+                </td>
+                <td className="whitespace-nowrap tabular-nums">
+                  {formatEntryTimeRange(
+                    syncedEntry.entry.timeInterval?.start,
+                    syncedEntry.entry.timeInterval?.end,
+                    includeDate,
+                    timeZone,
+                  )}
+                </td>
+                <td className="whitespace-nowrap tabular-nums">
+                  {syncedEntry.entry.timeInterval?.end ? (
+                    formatEntryDuration(syncedEntry.entry)
+                  ) : syncedEntry.id === activeEntryId ? (
+                    <RunningTimerElapsed start={syncedEntry.entry.timeInterval?.start} />
+                  ) : (
+                    'n/a'
+                  )}
+                </td>
+                <td className="w-20 min-w-20 text-center">
+                  <div className="join" role="group" aria-label="Entry actions">
+                    <button
+                      className="btn btn-square btn-ghost btn-primary btn-xs join-item"
+                      type="button"
+                      aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
+                      title="Edit entry"
+                      disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
+                      onClick={() => onEdit(syncedEntry.entry)}>
+                      <IconPencil className="size-3.5" />
+                    </button>
+                    <button
+                      className="btn btn-square btn-ghost btn-error btn-xs join-item"
+                      type="button"
+                      aria-label={`Delete ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
+                      title="Delete entry"
+                      onClick={() => onDelete(syncedEntry)}>
+                      <IconTrash className="size-3.5" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))
+          ) : (
+            <tr>
+              <td className="text-base-content/60" colSpan={5}>
+                No synced Clockify entries for the selected range.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -978,7 +1123,9 @@ function RunningTimerView({
           <IconClockPlay className="size-4" />
           Timer
         </div>
-        <RunningTimerElapsed start={entry.timeInterval?.start} />
+        <div className="text-3xl leading-none font-semibold tabular-nums">
+          <RunningTimerElapsed start={entry.timeInterval?.start} />
+        </div>
         <div className="text-base-content/60 truncate text-sm">{getClockifyTimeEntryTitle(entry)}</div>
       </div>
 
@@ -999,7 +1146,13 @@ function RunningTimerView({
   )
 }
 
-function RunningTimerElapsed({ start }: { start: string | undefined }) {
+type RunningTimerElapsedProps = {
+  start: string | undefined
+  completedMs?: number
+}
+
+function RunningTimerElapsed(props: RunningTimerElapsedProps) {
+  const { start, completedMs = 0 } = props
   const stopwatchOffset = useMemo(() => getStopwatchOffsetTimestamp(start), [start])
   const { totalSeconds } = useStopwatch({
     autoStart: Boolean(stopwatchOffset),
@@ -1007,9 +1160,7 @@ function RunningTimerElapsed({ start }: { start: string | undefined }) {
     offsetTimestamp: stopwatchOffset ?? undefined,
   })
 
-  return (
-    <div className="text-3xl leading-none font-semibold tabular-nums">{formatShortDuration(totalSeconds * 1000)}</div>
-  )
+  return formatShortDuration(completedMs + totalSeconds * 1000)
 }
 
 function getStopwatchOffsetTimestamp(startValue: string | undefined) {
