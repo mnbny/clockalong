@@ -1,5 +1,11 @@
 import type { PaseoTriggerSchema } from './triggers'
 
+const markerPrefixes = ['@', '#', '!', '$']
+
+export function paseoMarkerExample(source: PaseoTriggerSchema['source'], marker: string) {
+  return `<${source === 'github' ? '!' : '@'}paseo:${marker}>`
+}
+
 export function matchPaseoTrigger(trigger: PaseoTriggerSchema, text: string, signal?: AbortSignal) {
   return new Promise<{ matched: boolean; values: Record<string, string | undefined>; reason?: string }>(
     (resolve, reject) => {
@@ -7,7 +13,7 @@ export function matchPaseoTrigger(trigger: PaseoTriggerSchema, text: string, sig
         reject(new DOMException('Cancelled', 'AbortError'))
         return
       }
-      if (trigger.marker && !text.includes(`<@paseo:${trigger.marker}>`)) {
+      if (trigger.marker && !markerPrefixes.some(prefix => text.includes(`<${prefix}paseo:${trigger.marker}>`))) {
         resolve({ matched: false, values: {}, reason: 'Marker is missing.' })
         return
       }

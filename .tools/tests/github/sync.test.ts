@@ -133,7 +133,7 @@ const trigger = {
   mode: '',
 }
 
-const command = '@VIEWER <@paseo:review>'
+const command = '@VIEWER <!paseo:review>'
 function comment(id: number, body = command, date = '2026-01-01T11:00:00Z') {
   return {
     id,
@@ -366,7 +366,7 @@ test('quoted continuations and code in lists hide commands, but a separate reply
   for (const body of ['> quoted\n' + command, '- ```md\n  ' + command + '\n  ```', ' \t' + command]) {
     const parsed = parseGithubCommand(body, viewer.login)
     expect(parsed.mentioned).toBe(false)
-    expect(parsed.text).not.toContain('<@paseo:review>')
+    expect(parsed.text).not.toContain('<!paseo:review>')
   }
   expect(parseGithubCommand('> quoted\n\n' + command, viewer.login).mentioned).toBe(true)
 })
@@ -377,17 +377,17 @@ test('only direct commands by allowed commenters on an open PR run, once per com
   github.listComments.mockResolvedValue({
     data: [
       comment(1),
-      comment(2),
-      comment(2),
+      comment(2, '@viewer <#paseo:review>'),
+      comment(2, '@viewer <#paseo:review>'),
       comment(3, command, '2026-01-01T09:59:59Z'),
       { ...comment(4, '<@paseo:review>'), user: viewer },
-      { ...comment(5), user: { id: 22, login: 'Bob' } },
+      { ...comment(5, '@viewer <$paseo:review>'), user: { id: 22, login: 'Bob' } },
       { ...comment(6), issue_url: 'https://api.github.com/repos/owner/repo/issues/2' },
       { ...comment(7), updated_at: '2026-01-01T11:01:00Z' },
-      comment(8, '<@paseo:review>'),
+      comment(8, '<!paseo:review>'),
       comment(9, '@viewer-team <@paseo:review>'),
       comment(10, '> ' + command),
-      comment(11, '@viewer `<@paseo:review>`'),
+      comment(11, '@viewer `<!paseo:review>`'),
       comment(12, '```md\n' + command + '\n```'),
       comment(13, '@viewer <@paseo:other>'),
       comment(14, 'hello@viewer <@paseo:review>'),
@@ -395,6 +395,8 @@ test('only direct commands by allowed commenters on an open PR run, once per com
       { ...comment(16, '`<@paseo:review>`'), user: viewer },
       { ...comment(17, '<@paseo:other>'), user: viewer },
       { ...comment(18, '<@paseo:review>'), user: { id: 72, login: viewer.login } },
+      comment(19, '@viewer <%paseo:review>'),
+      comment(20, '@viewer <!paseo:Review>'),
     ],
   })
   await sync()
@@ -426,7 +428,7 @@ test('blank and missing commenter lists allow only the connected account, includ
   github.listComments.mockResolvedValue({
     data: [
       comment(1),
-      { ...comment(2, '<@paseo:review>'), user: viewer },
+      { ...comment(2, '<!paseo:review> <$paseo:review>'), user: viewer },
       { ...comment(3), user: { id: 72, login: viewer.login } },
     ],
   })
