@@ -83,8 +83,8 @@ Add each document using this format:
 
 #### [github.md](./github.md)
 
-- Description: Repository sync, dashboard filters, pagination, and time-entry context.
-- Tags: `github`
+- Description: Repository sync, dashboard filters, pagination, time-entry context, and Paseo comment triggers.
+- Tags: `github`, `triggers`
 
 #### [clockify.md](./clockify.md)
 

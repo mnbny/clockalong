@@ -36,7 +36,8 @@ const GITHUB_VIEWPORT = { height: 1080, width: 1200 }
 const QUICK_TIMERS_VIEWPORT = { height: 730, width: 1200 }
 const CLOCKIFY_VIEWPORT = { height: 720, width: 1200 }
 const TELEGRAM_VIEWPORT = { height: 780, width: 1200 }
-const PASEO_VIEWPORT = { height: 820, width: 1200 }
+const PASEO_VIEWPORT = { height: 896, width: 1200 }
+const PASEO_DETAIL_VIEWPORT = { height: 1016, width: 1200 }
 const FEATURE_OUTPUT_WIDTH = 1200
 
 async function scrollSectionIntoView(page: Page, headingText: string, offsetPx = 14) {
@@ -63,10 +64,23 @@ async function pinActiveSurface(page: Page) {
   })
 }
 
-async function openReviewTriggerEditor(page: Page) {
+async function openReviewTriggerEditor(page: Page, firstField?: string) {
+  await page.addStyleTag({ content: '.modal, .modal-box { transition: none !important; }' })
   await scrollSectionIntoView(page, 'Paseo')
   await page.getByRole('button', { name: 'Edit Review eval-harness PRs' }).click()
   await page.getByRole('heading', { name: 'Edit trigger' }).waitFor({ state: 'visible' })
+  await page.getByLabel('Capture focus', { exact: true }).waitFor({ state: 'visible' })
+  await page.getByLabel('Paseo model').locator('option[value="claude-opus-4-6"]').waitFor({ state: 'attached' })
+  if (firstField) {
+    await page
+      .locator('dialog[open] legend')
+      .filter({ hasText: firstField })
+      .first()
+      .evaluate(legend => {
+        const modalBox = legend.closest('.modal-box')!
+        modalBox.scrollTop += legend.getBoundingClientRect().top - modalBox.getBoundingClientRect().top - 16
+      })
+  }
 }
 
 export const screenshotSpecs: ScreenshotSpec[] = [
@@ -389,7 +403,7 @@ export const screenshotSpecs: ScreenshotSpec[] = [
     viewport: PASEO_VIEWPORT,
   },
   {
-    description: 'Paseo Edit trigger dialog showing marker, regex pattern, capture mapping, and agent controls.',
+    description: 'GitHub trigger with allowed commenters, marker, and comment pattern.',
     deviceScaleFactor: 2,
     fixtureOverrides: {
       expandedPaseoTriggers: true,
@@ -401,8 +415,7 @@ export const screenshotSpecs: ScreenshotSpec[] = [
     outputWidth: FEATURE_OUTPUT_WIDTH,
     route: '/#/settings',
     setup: async page => {
-      await openReviewTriggerEditor(page)
-      await page.getByLabel('Paseo model').locator('option[value="claude-opus-4-6"]').waitFor({ state: 'attached' })
+      await openReviewTriggerEditor(page, 'Source')
     },
     theme: abyssDark,
     viewport: PASEO_VIEWPORT,
@@ -421,28 +434,13 @@ export const screenshotSpecs: ScreenshotSpec[] = [
     outputWidth: FEATURE_OUTPUT_WIDTH,
     route: '/#/settings',
     setup: async page => {
-      await page.addStyleTag({ content: '.modal, .modal-box { transition: none !important; }' })
-      await openReviewTriggerEditor(page)
-      await page.getByLabel('Capture pr', { exact: true }).waitFor({ state: 'visible' })
-      await page.getByLabel('Paseo model').locator('option[value="claude-opus-4-6"]').waitFor({ state: 'attached' })
-      await page.evaluate(async () => {
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-        const modalBox = document.querySelector('dialog[open] .modal-box')
-        const legend = [...document.querySelectorAll('dialog[open] legend')].find(
-          el => el.textContent?.trim() === 'Capture pr',
-        )
-        if (modalBox && legend) {
-          const boxRect = modalBox.getBoundingClientRect()
-          const targetRect = legend.getBoundingClientRect()
-          modalBox.scrollTop += targetRect.top - boxRect.top - 24
-        }
-      })
+      await openReviewTriggerEditor(page, 'Capture focus')
     },
     theme: abyssDark,
-    viewport: PASEO_VIEWPORT,
+    viewport: PASEO_DETAIL_VIEWPORT,
   },
   {
-    description: 'Paseo Edit trigger dialog scrolled to prompt tokens and matched sample message preview.',
+    description: 'GitHub trigger with a sample PR comment and rendered prompt.',
     deviceScaleFactor: 2,
     fixtureOverrides: {
       expandedPaseoTriggers: true,
@@ -455,10 +453,10 @@ export const screenshotSpecs: ScreenshotSpec[] = [
     route: '/#/settings',
     setup: async page => {
       await openReviewTriggerEditor(page)
-      await page.getByText('Preview with a sample message').click()
-      await page
-        .getByLabel('Sample Telegram message')
-        .fill('<@paseo:review> Can you glance at helios-ai/eval-harness#412 before the nightly sweep kicks off?')
+      await page.getByText('Preview with a sample comment').click()
+      await page.getByLabel('Sample PR', { exact: true }).selectOption('helios-ai/eval-harness:pullRequest:412')
+      await page.getByLabel('Sample commenter').fill('mpark')
+      await page.getByLabel('Sample GitHub comment').fill('@mhenderson <@paseo:pr-review> Focus: tokenizer diffs')
       await page.getByRole('button', { name: 'Test match' }).click()
       await page.getByText('Matched.', { exact: true }).waitFor({ state: 'visible' })
       await page.evaluate(() => {
@@ -467,6 +465,6 @@ export const screenshotSpecs: ScreenshotSpec[] = [
       })
     },
     theme: abyssDark,
-    viewport: PASEO_VIEWPORT,
+    viewport: PASEO_DETAIL_VIEWPORT,
   },
 ]

@@ -10,7 +10,23 @@ Settings select repositories and the background refresh interval. Repository cho
 
 Sync waits until saved repository settings load before running. A complete valid fetch replaces the saved pull requests in Dexie atomically and removes each saved row that the fetch does not return, including closed pull requests and rows from deselected repositories. Failed, partial, or superseded fetches do not change the cache. When synced data does not change, the cache revision stays unchanged.
 
-Background intervals and explicit refresh control synchronization. Dashboard author, label, Mentions, and Show all filters do not change the fetch scope.
+Background intervals and explicit refresh control synchronization. Each sync revalidates cached comment and open pull request pages with GitHub, even on consecutive manual refreshes. Dashboard author, label, Mentions, and Show all filters do not change the fetch scope.
+
+## Paseo comment triggers
+
+Each GitHub trigger belongs to one account and one Paseo project. On each sync, Clockalong matches that project’s GitHub fetch remotes to the repositories selected for sync. A project can match several repositories or none. The editor lists matches under Project. The sample PR picker includes open pull requests from all matches.
+
+Clockalong checks new top-level comments once per matching repository with enabled triggers. One sync coordinates separate queries for comments, open pull requests, and mentions. It reads comments first so the following pull request snapshot can include newly opened pull requests, including drafts. If a comment fetch fails, pull request sync continues. Clockalong retries the same period on the next sync.
+
+The connected user can always use their own triggers. With a marker, they can omit the self-mention. Pattern-only triggers still require a direct mention. Other commenters must always mention the connected user directly. Clockalong ignores edits and commands in quotes or code.
+
+Only the connected user can run a trigger when Allowed commenters is empty or absent. The picker excludes the connected user. It shares the dashboard’s searchable list of synced PR authors and lets users add a GitHub username by hand.
+
+Users can require an exact marker, a pattern, or both. Prompt tokens supply the pull request URL, number, title, and repository. Other tokens supply the original comment, its URL, the author, and named captures. A preview can use example data. A confirmed sample run requires an open pull request.
+
+Enabling a trigger starts it immediately on the project’s current matches. If a Git remote changes later, the project starts watching the new match when sync first sees it. A missing checkout ends the watch. A temporary Git failure preserves that project’s window for retry while other projects on the same repository keep running.
+
+Removing a repository from sync cancels its pending runs. A trigger keeps running for other matching repositories. Removing its last matching repository disables it. Clockalong uses the last known matches if Paseo or Git is unavailable. Re-adding a repository skips comments from the gap. Disconnecting GitHub disables all GitHub triggers.
 
 ## Dashboard
 

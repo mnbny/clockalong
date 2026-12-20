@@ -85,12 +85,13 @@ Keep a quiet feed of messages from one Telegram group without opening a chat app
 
 ### Trigger Paseo workflows
 
-Connect your local Paseo installation to launch coding-agent runs automatically when incoming Telegram messages match a rule you define.
+Start a local Paseo agent when a Telegram message or GitHub PR comment matches your trigger.
 
+- **GitHub comments.** Choose a Paseo project. During GitHub sync, Clockalong checks new top-level PR comments in every synced repository that matches a Git remote of that project. Only you can run the trigger by default. You can use a marker without mentioning yourself. Anyone you add under Allowed commenters must mention you directly.
 - **Flexible matching:** Set up triggers with optional markers and capture patterns to pull details straight into your prompt template.
 - **Safe testing:** Preview rendered prompts against sample text and confirm a manual test run before turning a trigger on.
 - **Controlled launches:** Choose the Paseo project, provider, model, thinking effort, and permission mode for each trigger.
-- **Share triggers.** Export one trigger as a JSON file. Importing it opens a disabled copy for your Telegram group and leaves your existing triggers alone.
+- **Share triggers.** Export one trigger as a JSON file. Importing opens a disabled copy so you can choose your local settings before enabling it.
 
 |                                           Triggers in Settings                                           |                                                        Matching rules & flags                                                        |
 | :------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------: |

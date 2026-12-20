@@ -14,9 +14,13 @@ Authentication initialization and provider connection rules belong to the authen
 
 Rust detects the installed Paseo CLI and checks its local daemon. Detection does not install, start, or restart Paseo. Missing or stopped installations appear as an optional integration's unavailable state.
 
-Available Paseo installations need no global enable toggle. Individual triggers control execution. Pending requests wait for availability while their trigger and Telegram scope remain valid.
+Individual triggers control Paseo execution. Pending requests wait for availability while their trigger and source scope remain valid.
 
-The native bridge discovers registered Git projects, enabled providers, models, thinking efforts, and permission modes. Provider discovery reads the local daemon endpoint from Paseo status and connects to the local daemon directly to retain mode identifiers and labels. It checks saved selections before execution and generates one command for a fresh worktree from the remote main branch. The user’s prompt controls subsequent checkout and task actions. The bridge passes the complete prompt as one argument and does not evaluate shell scripts.
+The native bridge discovers registered Git projects, enabled providers, models, thinking efforts, and permission modes. Provider discovery reads the local daemon endpoint from Paseo status and connects to the local daemon directly to retain mode identifiers and labels. The bridge checks saved selections before execution.
+
+The bridge reads GitHub fetch remotes from registered projects and returns only normalized owner and repository names. It distinguishes failed Git reads from projects with no matching remotes. For GitHub comments it checks the matching remote again at launch. Automatic runs also require the repository to remain selected for sync.
+
+Each worktree starts from the matching remote’s default branch. Telegram uses `origin`. Clockalong reads the local remote HEAD and asks the remote if that reference is missing or broken. If neither lookup identifies the branch, the launch stops. The user’s prompt controls PR checkout and subsequent branch changes. The bridge passes the complete prompt as one argument and does not evaluate shell scripts.
 
 When the daemon endpoint is missing, provider discovery retries the status read a limited number of times before agent creation.
 

@@ -14,6 +14,8 @@ Providers mount above routes, with dependencies ordered explicitly. Tracking syn
 
 The root shell owns window layout, the header, ordinary toasts, Telegram notification placement, menu-bar integration, and update checks. Theme initialization precedes rendering.
 
+GitHub and Telegram collect Paseo trigger inputs independently. They share the trigger editor, matching, prompt rendering, and one queue. The root checks each source's readiness separately and launches one automatic request at a time. Development builds allow confirmed sample runs only.
+
 ## Data flow
 
 Background sync writes compact Clockify, Linear, and GitHub records to Dexie. Widgets read that database instead of fetching broad provider lists. Only the Linear and GitHub closed views load their rows directly from their providers, one page at a time. Local queries retain results during display changes but clear them when their account or data scope changes.

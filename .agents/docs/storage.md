@@ -20,15 +20,17 @@ Quick Timer presets and saved form values can be restored. Secrets, notification
 
 Collapse duration, chunk size, and invoice exclusion settings participate in settings transfer and reset. Operation progress remains outside settings backups.
 
-When a settings backup includes Paseo triggers, import replaces the saved list. Each trigger keeps its identity and Telegram account and group. Clockalong assigns a new revision and clears the message cutoff. All restored triggers start disabled. Reset removes trigger definitions but preserves execution records. Settings backups exclude execution records.
+When a settings backup includes Paseo triggers, import replaces the saved list. Each trigger keeps its identity, source account, project and any Telegram group or allowed GitHub commenters. Clockalong assigns a new revision and clears the activation cutoff. All restored triggers start disabled. Reset removes trigger definitions but preserves execution records. Settings backups exclude execution records and collection checkpoints.
 
-An individual trigger file contains the format version, name, source, matching rules, capture token names, and prompt. The project and agent settings stay local. Import ignores these settings even if the file contains them. The file also excludes the trigger identity, revision, Telegram account and group, and activation state.
+An individual trigger file contains the format version, name, source, matching rules, capture token names, and prompt. Import opens a disabled copy. Clockalong ignores project, agent, and account settings in the file. It also ignores the group, repository, allowed commenters, trigger identity, revision, and activation state.
 
 When the user saves the copy, Clockalong adds a trigger with a new identity and revision. The app preserves existing triggers, including records the editor cannot display. If the app cannot read the saved list, it stops the save.
 
 ## Paseo execution records
 
-An automatic execution identity combines its trigger, Telegram scope, and message ID. The saved record prevents repeated delivery or collection from creating another automatic attempt within the same database.
+Clockalong identifies each automatic run by its trigger, source scope, and Telegram message ID or GitHub comment ID. Duplicate messages or comments cannot start another run for that trigger in the same database.
+
+GitHub triggers store the account scope. Older scopes with a repository ID still identify the account. Each account and repository has one comment checkpoint. Projects share a fetch and track their progress independently within that checkpoint. A successful scan saves the checkpoint and matching runs together. It advances past unmatched comments without storing a comment history. Removing a repository clears its checkpoint. Disconnecting GitHub clears all comment checkpoints.
 
 Pending records retain the resolved prompt and project and agent selections. The dispatcher claims each record before execution and checks current trigger settings. Terminal records discard launch inputs and retain status, source identity, and any returned agent ID.
 
