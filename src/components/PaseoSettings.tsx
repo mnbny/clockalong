@@ -27,10 +27,10 @@ import {
 } from '../services/paseo/triggers'
 import { storage } from '../services/storage/config'
 import { useStorage } from '../services/storage/useStorage'
+import { app } from '../services/tauri/app-client'
 import { paseo } from '../services/tauri/paseo-client'
 import { useTelegram } from '../services/telegram/session-provider'
 import { cx } from '../utils/cx'
-import { downloadTextFile } from '../utils/download'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 import { SettingsRow, SettingsSection } from './settings/SettingsSection'
@@ -83,14 +83,19 @@ export function PaseoSettings() {
     dialog.current?.showModal()
   }
 
-  function exportTrigger(trigger: PaseoTriggerSchema) {
+  async function exportTrigger(trigger: PaseoTriggerSchema) {
+    setBusy(true)
     try {
       const name = kebabCase(trigger.name.toLowerCase()).slice(0, 50)
-      const filename = `clockalong-trigger${name ? '-' + name : ''}.json`
-      downloadTextFile(exportPaseoTrigger(trigger), 'application/json;charset=utf-8', filename)
-      appToast.success('Trigger exported', { description: filename })
+      const path = await app.saveDownload({
+        filename: `clockalong-trigger${name ? '-' + name : ''}.json`,
+        contents: exportPaseoTrigger(trigger),
+      })
+      appToast.downloaded('Trigger exported', path)
     } catch (error) {
       appToast.error('Could not export trigger', { description: getErrorMessage(error) })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -275,7 +280,7 @@ export function PaseoSettings() {
                 aria-label={`Export ${trigger.name}`}
                 title="Export trigger"
                 disabled={busy}
-                onClick={() => exportTrigger(trigger)}>
+                onClick={() => void exportTrigger(trigger)}>
                 <IconDownload className="size-4" />
               </button>
             </div>

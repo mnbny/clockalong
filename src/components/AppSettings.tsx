@@ -22,7 +22,6 @@ import { app } from '../services/tauri/app-client'
 import { type AppUpdate, type AppUpdateDownloadProgress, appUpdates } from '../services/tauri/app-updates'
 import { mcp, useMcpServerStatus } from '../services/tauri/mcp-client'
 import { useTheme } from '../services/theme-provider'
-import { downloadTextFile } from '../utils/download'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 import { PageHeader } from './PageHeader'
@@ -125,25 +124,26 @@ export function AppSettings() {
     }
   }
 
-  const downloadAppLogs = () => {
+  async function downloadAppLogs() {
     if (!displayedAppLogs) {
       return
     }
 
-    downloadTextFile(
-      displayedAppLogs,
-      'text/plain;charset=utf-8',
-      `clockalong-logs-${getDownloadTimestamp(new Date())}.txt`,
-    )
-    appToast.success('Logs downloaded')
+    try {
+      const path = await app.saveDownload({
+        filename: `clockalong-logs-${getDownloadTimestamp(new Date())}.txt`,
+        contents: displayedAppLogs,
+      })
+      appToast.downloaded('Logs downloaded', path)
+    } catch (error) {
+      appToast.error('Could not download logs', { description: getErrorMessage(error) })
+    }
   }
 
-  const exportSettings = async () => {
+  async function exportSettings() {
     try {
-      await downloadSettingsBackup()
-      appToast.success('Settings exported', {
-        description: 'Saved to your Downloads folder.',
-      })
+      const path = await downloadSettingsBackup()
+      appToast.downloaded('Settings exported', path)
     } catch (error) {
       appToast.error('Could not export settings', {
         description: getErrorMessage(error),
@@ -179,16 +179,15 @@ export function AppSettings() {
     }
   }
 
-  const resetSettings = async () => {
+  async function resetSettings() {
     setResettingSettings(true)
 
     try {
-      await downloadSettingsBackup()
+      const path = await downloadSettingsBackup()
+      if (!path) throw new Error('Could not confirm the backup. Your settings are unchanged.')
       await resetSettingsBackup()
       await syncNativeMcpServerEnabled()
-      appToast.success('Settings reset', {
-        description: 'A backup was saved to your Downloads folder.',
-      })
+      appToast.downloaded('Settings reset and backup saved', path)
     } catch (error) {
       appToast.error('Could not reset settings', {
         description: getErrorMessage(error),
@@ -370,7 +369,7 @@ export function AppSettings() {
                     type="button"
                     aria-label="Download logs"
                     disabled={appLogs.loading || !displayedAppLogs}
-                    onClick={downloadAppLogs}>
+                    onClick={() => void downloadAppLogs()}>
                     <IconDownload className="size-4" />
                   </button>
                   <button
@@ -614,11 +613,10 @@ async function createSettingsBackupSnapshot() {
 async function downloadSettingsBackup() {
   const snapshot = await createSettingsBackupSnapshot()
 
-  downloadTextFile(
-    JSON.stringify(snapshot, null, 2),
-    'application/json;charset=utf-8',
-    `clockalong-settings-${getDownloadTimestamp(new Date())}.json`,
-  )
+  return app.saveDownload({
+    filename: `clockalong-settings-${getDownloadTimestamp(new Date())}.json`,
+    contents: JSON.stringify(snapshot, null, 2),
+  })
 }
 
 function parseSettingsSnapshot(contents: string) {
