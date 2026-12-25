@@ -1,4 +1,5 @@
 import type { TimeEntryWithRatesDtoV1 } from '../services/clockify/generated/clockify'
+import type { ClockifySummary } from '../services/clockify/summary-reports'
 
 import { formatCurrency } from '@automattic/format-currency'
 import {
@@ -18,74 +19,61 @@ import {
   IconTrash,
   IconWand,
 } from '@tabler/icons-react'
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import humanizeDuration from 'humanize-duration'
+import { queryOptions, skipToken, useMutation, useQueries } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
-import { useStopwatch } from 'react-timer-hook'
 
+import { useDashboardTimers } from '../hooks/useDashboardTimers'
 import { useDexieQuery } from '../hooks/useDexieQuery'
-import { queryKeys } from '../lib/query-client'
-import { clockify, clockifyReports } from '../services/clockify/client'
+import { queryClient, queryKeys } from '../lib/query-client'
+import { clockify } from '../services/clockify/client'
 import { getClockifyCollapseGroups } from '../services/clockify/collapse'
 import { clockifyCollapseOperationId, collapseClockifyMonthEntries } from '../services/clockify/collapse-entries'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { clockifyEntriesInRange } from '../services/clockify/entry-queries'
 import { fixClockifyMonthOverlaps } from '../services/clockify/overlap-repair'
 import { hasCompletedClockifyTimeEntryOverlap } from '../services/clockify/overlaps'
-import { getClockifyMonthRange, getClockifyPeriodRange } from '../services/clockify/ranges'
-import { cacheClockifyEntryResult, type SyncedClockifyTimeEntry } from '../services/clockify/sync'
+import { getClockifyPeriodRange } from '../services/clockify/ranges'
+import { cacheClockifyEntryResult, refreshTimerDisplay, type SyncedClockifyTimeEntry } from '../services/clockify/sync'
 import {
   createClockifyTimeEntryFromEntry,
   getClockifyTimeEntryTitle,
   getClockifyTimeEntryUpdateBody,
-  getRunningClockifyTimeEntries,
   stopClockifyTimeEntry,
 } from '../services/clockify/time-entries'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
 import { useStorage } from '../services/storage/useStorage'
+import { invalidateTracking } from '../services/tracking/coordinator'
+import { releaseStops } from '../services/tracking/stopped'
 import { removeClockifyTimerReference } from '../services/tracking/store'
 import {
+  type ClockifyGroupRow,
   type ClockifyGroupSort,
   type ClockifyWorkGroup,
   groupClockifyEntriesByWork,
   orderClockifyWorkGroups,
 } from '../utils/clockify-entry-groups'
 import { getErrorMessage } from '../utils/errors'
+import { hasActiveTimer, timersInPeriod } from '../utils/live-timers'
 import { appToast } from './AppToaster'
 import { ClockifyEntryTimeDialog } from './ClockifyEntryTimeDialog'
 import { ConcurrentTimers } from './ConcurrentTimers'
 import { ClockifyIcon } from './icons/ClockifyIcon'
 import { LinearIcon } from './icons/LinearIcon'
+import { RunningAmount } from './RollingAmount'
+import { formatShortDuration, RunningTimerElapsed } from './RunningTimerElapsed'
 
 const clockifyReportPeriods = [
-  { id: 'today', label: 'Today', dateRangeType: 'TODAY' },
-  { id: 'week', label: 'Week', dateRangeType: 'THIS_WEEK' },
-  { id: 'month', label: 'Month', dateRangeType: 'THIS_MONTH' },
+  { id: 'today', label: 'Today', icon: IconCalendarDue },
+  { id: 'week', label: 'Week', icon: IconCalendarWeek },
+  { id: 'month', label: 'Month', icon: IconCalendarMonth },
 ] as const
 const clockifyEntryViews = [...clockifyReportPeriods, { id: 'grouped', label: 'Grouped' }] as const
 type ClockifyEntryView = (typeof clockifyEntryViews)[number]['id']
 
 const emptyClockifyEntries: SyncedClockifyTimeEntry[] = []
 const clockifyEntryPageSize = 15
-const formatShortDuration = humanizeDuration.humanizer({
-  delimiter: ' ',
-  language: 'shortEn',
-  languages: {
-    shortEn: {
-      h: () => 'h',
-      m: () => 'm',
-      s: () => 's',
-    },
-  },
-  largest: 3,
-  round: true,
-  spacer: '',
-  units: ['h', 'm', 's'],
-})
 
 export function ClockifyWidget() {
-  const queryClient = useQueryClient()
   const [clockifyDefaultProject] = useStorage('clockifyDefaultProject')
   const [clockifyOverrideProject, setClockifyOverrideProject] = useStorage('clockifyOverrideProject')
   const [clockifyOverrideProjectVisibility] = useStorage('clockifyOverrideProjectVisibility')
@@ -99,45 +87,18 @@ export function ClockifyWidget() {
   const [editingEntry, setEditingEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
   const [deletingEntry, setDeletingEntry] = useState<SyncedClockifyTimeEntry | null>(null)
   const [manualEntry, setManualEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
-  const userQuery = useQuery({
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    staleTime: 5 * 60_000,
-  })
-  const workspacesQuery = useQuery({
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    staleTime: 5 * 60_000,
-  })
-  const selectedWorkspace = useMemo(() => {
-    const user = userQuery.data
-    const workspaces = workspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [userQuery.data, workspacesQuery.data])
-  const clockifyProjectsQuery = useQuery({
-    enabled: clockifyOverrideProjectVisibility && Boolean(selectedWorkspace?.id),
-    queryKey: queryKeys.clockify.projects({
-      params: { workspaceId: selectedWorkspace?.id },
-    }),
-    queryFn: () =>
-      clockify.getProjects({
-        params: { workspaceId: selectedWorkspace!.id! },
-        queries: {
-          archived: false,
-          page: 1,
-          'page-size': 100,
-          'sort-column': 'NAME',
-          'sort-order': 'ASCENDING',
-        },
-      }),
-    retry: 1,
-    staleTime: 5 * 60_000,
-  })
+  const {
+    userQuery,
+    workspacesQuery,
+    selectedWorkspace,
+    clockifyProjectsQuery,
+    runningEntry,
+    timers,
+    stops,
+    userId,
+    workspaceId,
+    trackedTimers,
+  } = useDashboardTimers()
   const clockifyProjectOptions = useMemo(() => {
     if (!selectedWorkspace?.id) {
       return []
@@ -165,69 +126,70 @@ export function ClockifyWidget() {
     project => `${project.workspaceId}:${project.projectId}` === clockifyOverrideProjectValue,
   )
   const clockifyTimerProject = clockifyOverrideProject ?? clockifyDefaultProject
-  const runningEntryQuery = useQuery({
-    enabled: Boolean(userQuery.data?.id && selectedWorkspace?.id),
-    queryKey: queryKeys.clockify.runningEntry({
-      params: { userId: userQuery.data?.id, workspaceId: selectedWorkspace?.id },
-    }),
-    queryFn: () => getRunningClockifyTimeEntries(userQuery.data!.id!, selectedWorkspace!.id!),
-    refetchInterval: 15 * 60_000,
-    staleTime: 60_000,
-  })
-  const reportQueries = useQueries({
-    queries: clockifyReportPeriods.map(period => ({
-      enabled: Boolean(userQuery.data?.id && selectedWorkspace?.id),
-      queryKey: queryKeys.clockify.summaryReport({
-        params: { period: period.id, userId: userQuery.data?.id, workspaceId: selectedWorkspace?.id },
-      }),
-      queryFn: () => {
-        const now = new Date()
-        const settings = userQuery.data?.settings
-        const range = getClockifyPeriodRange(period.id, now, settings?.timeZone, settings?.weekStart)
+  const settings = userQuery.data?.settings
+  const [day, refreshDay] = useReducer(day => day + 1, 0)
+  const ranges = useMemo(() => {
+    const now = new Date()
+    return {
+      today: getClockifyPeriodRange('today', now, settings?.timeZone, settings?.weekStart),
+      week: getClockifyPeriodRange('week', now, settings?.timeZone, settings?.weekStart),
+      month: getClockifyPeriodRange('month', now, settings?.timeZone, settings?.weekStart),
+    }
+  }, [day, settings?.timeZone, settings?.weekStart])
+  const midnight = ranges.today.end.getTime()
+  useEffect(() => {
+    let refreshed = false
+    function checkDay() {
+      if (refreshed || Date.now() < midnight) return
+      refreshed = true
+      refreshDay()
+    }
+    const timeout = window.setTimeout(checkDay, midnight - Date.now() + 1)
+    window.addEventListener('focus', checkDay)
+    document.addEventListener('visibilitychange', checkDay)
+    return () => {
+      window.clearTimeout(timeout)
+      window.removeEventListener('focus', checkDay)
+      document.removeEventListener('visibilitychange', checkDay)
+    }
+  }, [midnight])
 
-        return clockifyReports.generateSummaryReport(
-          {
-            amountShown: 'EARNED',
-            amounts: ['EARNED'],
-            dateRangeEnd: toClockifyReportDate(new Date(range.end.getTime() - 1)),
-            dateRangeStart: toClockifyReportDate(range.start),
-            dateRangeType: period.dateRangeType,
-            exportType: 'JSON',
-            rounding: false,
-            summaryFilter: {
-              groups: ['USER'],
-              sortColumn: 'GROUP',
-              summaryChartType: 'BILLABILITY',
-            },
-            ...(settings?.timeZone ? { timeZone: settings.timeZone } : {}),
-            users: {
-              contains: 'CONTAINS',
-              ids: [userQuery.data!.id!],
-              status: 'ACTIVE',
-            },
-            weekStart: settings?.weekStart ?? 'MONDAY',
-          },
-          { params: { workspaceId: selectedWorkspace!.id! } },
-        )
-      },
-      refetchInterval: 15 * 60_000,
-      staleTime: 60_000,
-    })),
+  const reports = useQueries({
+    queries: clockifyReportPeriods.map(period =>
+      queryOptions<ClockifySummary>({
+        queryKey: queryKeys.clockify.summaryReport({ params: { period: period.id, userId, workspaceId } }),
+        queryFn: skipToken,
+      }),
+    ),
+    combine: results => results.map(result => result.data),
   })
-  const entryTableRange = getClockifyPeriodRange(
-    entryView === 'grouped' ? 'month' : entryView,
-    new Date(),
-    userQuery.data?.settings?.timeZone,
-    userQuery.data?.settings?.weekStart,
-  )
-  const entryTableEntriesQuery = useSyncedClockifyEntriesForRange(entryTableRange, {
-    userId: userQuery.data?.id,
-    workspaceId: selectedWorkspace?.id,
-  })
-  const monthEntriesQuery = useSyncedClockifyEntriesForRange(
-    { start: getClockifyMonthRange(new Date(), userQuery.data?.settings?.timeZone).start },
-    { userId: userQuery.data?.id, workspaceId: selectedWorkspace?.id },
-  )
+  useEffect(() => {
+    if (!userId || !workspaceId) return
+    // Reports can expire while the user is on another route. Startup already refreshes the running timer.
+    if (!queryClient.getQueryData(queryKeys.clockify.runningEntry({ params: { userId, workspaceId } }))) return
+    const stale = clockifyReportPeriods.some(period => {
+      const key = queryKeys.clockify.summaryReport({ params: { period: period.id, userId, workspaceId } })
+      const report = queryClient.getQueryState<ClockifySummary>(key)
+      return (
+        report?.data?.periodStart !== ranges[period.id].start.getTime() || Date.now() - report.dataUpdatedAt >= 60_000
+      )
+    })
+    if (stale) refreshTimerDisplay()
+  }, [userId, workspaceId, ranges])
+  const reportedThrough = Math.min(...reports.map(report => report?.through ?? 0))
+  useEffect(() => {
+    if (!userId || !workspaceId || !stops.length || !reportedThrough) return
+    if (
+      stops.some(stop => stop.internal && trackedTimers.data?.some(timer => timer.timerId === stop.internal?.timerId))
+    )
+      return
+    void releaseStops({ userId, workspaceId }, reportedThrough).catch(error =>
+      console.warn('[clockify sync] Could not clear saved estimates:', error),
+    )
+  }, [userId, workspaceId, reportedThrough, stops, trackedTimers.data])
+  const entryTableRange = ranges[entryView === 'grouped' ? 'month' : entryView]
+  const entryTableEntriesQuery = useSyncedClockifyEntriesForRange(entryTableRange, { userId, workspaceId })
+  const monthEntriesQuery = useSyncedClockifyEntriesForRange({ start: ranges.month.start }, { userId, workspaceId })
   const monthSyncedEntries = monthEntriesQuery.data ?? emptyClockifyEntries
   const entryTableSyncedEntries = useMemo(
     () => entryTableEntriesQuery.data?.slice().reverse() ?? emptyClockifyEntries,
@@ -264,30 +226,25 @@ export function ClockifyWidget() {
       ),
     [monthSyncedEntries, collapseThresholdMinutes, collapseChunkMinutes, collapseExcludeInvoiced],
   )
-  const runningEntry = useMemo(() => {
-    const runningEntries = runningEntryQuery.data ?? []
-    return runningEntries.find(entry => entry.userId === userQuery.data?.id) ?? runningEntries[0] ?? null
-  }, [runningEntryQuery.data, userQuery.data?.id])
-  const todayReport = reportQueries[0]?.data
-  const weekReport = reportQueries[1]?.data
-  const monthReport = reportQueries[2]?.data
+  const currency =
+    selectedWorkspace?.currencies?.find(item => item.isDefault)?.code ??
+    selectedWorkspace?.hourlyRate?.currency ??
+    'USD'
   const periodStats = useMemo(
     () =>
       clockifyReportPeriods.map((period, index) => {
-        const totals = [todayReport, weekReport, monthReport][index]?.totals ?? []
+        const report = reports[index]
+        const start = ranges[period.id].start.getTime()
+        const totals = report?.periodStart === start ? (report.totals ?? []) : []
         const seconds = totals.reduce((total, entryTotal) => total + (entryTotal.totalTime ?? 0), 0)
         const amount = totals.reduce((total, entryTotal) => {
           const earned = entryTotal.amounts?.find(entryAmount => entryAmount.type === 'EARNED')
           return total + (earned?.value ?? 0) / 100
         }, 0)
-
-        return {
-          amount: formatCurrency(amount, 'USD'),
-          label: period.label,
-          time: formatShortDuration(seconds * 1000),
-        }
+        const active = timersInPeriod(timers, start, report?.through)
+        return { label: period.label, Icon: period.icon, amount, seconds, active }
       }),
-    [monthReport, todayReport, weekReport],
+    [reports, ranges, timers],
   )
   useEffect(() => {
     clockifyWidgetLog('synced entries live query', {
@@ -309,7 +266,8 @@ export function ClockifyWidget() {
         description: getErrorMessage(error),
       })
     },
-    onSuccess: ({ updatedCount, refreshFailed }) => {
+    onSuccess: result => {
+      const { updatedCount, refreshFailed } = result
       appToast.success(
         updatedCount === 0
           ? 'No Clockify overlaps this month'
@@ -331,7 +289,8 @@ export function ClockifyWidget() {
     onError: error => {
       appToast.error('Could not collapse Clockify entries', { description: getErrorMessage(error) })
     },
-    onSuccess: ({ createdCount, deletedCount, refreshFailed }) => {
+    onSuccess: result => {
+      const { createdCount, deletedCount, refreshFailed } = result
       appToast.success(
         createdCount
           ? 'Collapsed ' + deletedCount + ' entries into ' + createdCount
@@ -350,9 +309,7 @@ export function ClockifyWidget() {
     },
     onSuccess: () => {
       appToast.success('Resumed Clockify timer')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const stopRunningEntryMutation = useMutation({
@@ -372,9 +329,7 @@ export function ClockifyWidget() {
       }
       void setQuickTimersActiveEntry(current => (current?.entryId === original.id ? null : current))
       appToast.success('Stopped Clockify timer')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const deleteEntryMutation = useMutation({
@@ -402,9 +357,7 @@ export function ClockifyWidget() {
         void setQuickTimersActiveEntry(current => (current?.entryId === entry.id ? null : current))
       }
       appToast.success('Clockify entry deleted')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
 
@@ -416,11 +369,11 @@ export function ClockifyWidget() {
             <div className="flex min-w-0 items-center gap-4">
               <ClockifyIcon className="text-primary size-6" />
               <div className="min-w-0">
-                <h2 className="text-base leading-6 font-semibold">Clockify</h2>
+                <h2 className="card-title text-base leading-6">Clockify</h2>
                 <p className="text-base-content/60 truncate text-sm">Time tracker</p>
               </div>
             </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <div className="card-actions min-w-0 items-center justify-end gap-2">
               {clockifyOverrideProjectVisibility && (
                 <div className="flex min-w-0 items-center gap-2">
                   <select
@@ -445,13 +398,11 @@ export function ClockifyWidget() {
                       void setClockifyOverrideProject(selectedProject ?? null)
                     }}>
                     <option value="">Use default project</option>
-                    {!!clockifyOverrideProjectValue &&
-                      !selectedClockifyOverrideProjectLoaded &&
-                      !!clockifyOverrideProject && (
-                        <option value={clockifyOverrideProjectValue}>
-                          {`${clockifyOverrideProject.workspaceName} / ${clockifyOverrideProject.projectName}`}
-                        </option>
-                      )}
+                    {!!clockifyOverrideProject && !selectedClockifyOverrideProjectLoaded && (
+                      <option value={clockifyOverrideProjectValue}>
+                        {`${clockifyOverrideProject.workspaceName} / ${clockifyOverrideProject.projectName}`}
+                      </option>
+                    )}
                     {clockifyProjectOptions.map(project => (
                       <option
                         key={`${project.workspaceId}:${project.projectId}`}
@@ -511,7 +462,11 @@ export function ClockifyWidget() {
                   Fix overlaps
                 </button>
               )}
-              <ClockifyStatusBadge running={Boolean(runningEntry)} />
+              {hasActiveTimer(timers) ? (
+                <span className="badge badge-success motion-safe:animate-pulse">Running</span>
+              ) : (
+                <span className="badge badge-error">Not Running</span>
+              )}
             </div>
           </header>
 
@@ -534,18 +489,37 @@ export function ClockifyWidget() {
                   <div className="text-base-content/60 text-sm">No Clockify timer running</div>
                 </>
               )}
-              <ConcurrentTimers userId={userQuery.data?.id} />
+              <ConcurrentTimers />
             </div>
 
-            <div className="divide-base-content/5 grid grid-cols-1 divide-y sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+            <div className="stats stats-vertical sm:stats-horizontal rounded-none sm:grid-cols-3">
               {periodStats.map(stat => (
-                <div key={stat.label} className="grid min-h-44 content-center gap-2 px-4 py-3">
-                  <div className="text-base-content/60 flex min-w-0 items-center gap-2 text-xs font-medium tracking-wide uppercase">
-                    <PeriodStatIcon label={stat.label} />
+                <div
+                  key={stat.label}
+                  className="stat border-base-content/5 min-h-44 content-center gap-2 border-solid px-4 py-3">
+                  <div className="stat-title flex min-w-0 items-center gap-2 font-medium tracking-wide uppercase">
+                    <stat.Icon aria-hidden="true" className="size-4" />
                     {stat.label}
                   </div>
-                  <div className="text-xl leading-7 font-semibold tabular-nums">{stat.time}</div>
-                  <div className="text-base-content/60 text-sm tabular-nums">{stat.amount}</div>
+                  <div className="stat-value text-xl leading-7 font-semibold tabular-nums">
+                    {stat.active.length ? (
+                      <RunningTimerElapsed timers={stat.active} completedMs={stat.seconds * 1000} />
+                    ) : (
+                      formatShortDuration(stat.seconds * 1000)
+                    )}
+                  </div>
+                  <div className="stat-desc text-sm tabular-nums">
+                    {stat.active.some(timer => timer.rate?.currency === currency) ? (
+                      <RunningAmount
+                        key={selectedWorkspace?.id}
+                        amount={stat.amount}
+                        currency={currency}
+                        timers={stat.active}
+                      />
+                    ) : (
+                      formatCurrency(stat.amount, currency)
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -566,6 +540,7 @@ export function ClockifyWidget() {
                 key={JSON.stringify([userQuery.data?.id, selectedWorkspace?.id, entryView, entryTableRange])}
                 activeEntryId={runningEntry?.id ?? null}
                 entries={entryTableSyncedEntries}
+                monthStart={ranges.month.start.getTime()}
                 view={entryView}
                 groupSort={groupSort}
                 onGroupSortChange={setGroupSort}
@@ -593,7 +568,8 @@ export function ClockifyWidget() {
           description={getClockifyTimeEntryTitle(editingEntry)}
           entry={editingEntry}
           onCancel={() => setEditingEntry(null)}
-          onSave={({ start, end }) => {
+          onSave={interval => {
+            const { start, end } = interval
             if (!editingEntry.id || !editingEntry.workspaceId)
               throw new Error('Clockify entry is missing its ID or workspace.')
             return clockify.updateTimeEntry(
@@ -628,31 +604,11 @@ export function ClockifyWidget() {
   )
 }
 
-function ClockifyStatusBadge({ running }: { running: boolean }) {
-  if (running) {
-    return <span className="badge badge-success animate-pulse">Running</span>
-  }
+type EntryRange = { start: Date; end?: Date }
+type EntryScope = { userId?: string; workspaceId?: string }
 
-  return <span className="badge badge-error">Not Running</span>
-}
-
-function PeriodStatIcon({ label }: { label: string }) {
-  switch (label) {
-    case 'Today':
-      return <IconCalendarDue className="size-4" />
-    case 'Week':
-      return <IconCalendarWeek className="size-4" />
-    case 'Month':
-      return <IconCalendarMonth className="size-4" />
-    default:
-      return null
-  }
-}
-
-function useSyncedClockifyEntriesForRange(
-  range: { start: Date; end?: Date },
-  { userId, workspaceId }: { userId: string | undefined; workspaceId: string | undefined },
-) {
+function useSyncedClockifyEntriesForRange(range: EntryRange, scope: EntryScope) {
+  const { userId, workspaceId } = scope
   const rangeStart = range.start.toISOString()
   const rangeEnd = range.end?.toISOString()
   const read = useCallback(
@@ -701,6 +657,7 @@ type ClockifyEntryControls = {
 }
 
 type ClockifyEntriesProps = ClockifyEntryControls & {
+  monthStart: number
   entries: SyncedClockifyTimeEntry[]
   view: ClockifyEntryView
   groupSort: ClockifyGroupSort
@@ -710,18 +667,22 @@ type ClockifyEntriesProps = ClockifyEntryControls & {
 }
 
 function ClockifyEntries(props: ClockifyEntriesProps) {
-  const { entries, view, groupSort, onGroupSortChange, pending, onViewChange, ...controls } = props
+  const { entries, view, groupSort, onGroupSortChange, pending, onViewChange, monthStart, ...controls } = props
   const { activeEntryId } = controls
+  const { timers } = useDashboardTimers()
   // A pending range read can still contain rows from the previous view.
   const workGroups = useMemo(
-    () => (view === 'grouped' && !pending ? groupClockifyEntriesByWork(entries, activeEntryId) : null),
-    [entries, view, pending, activeEntryId],
+    () =>
+      view === 'grouped' && !pending
+        ? groupClockifyEntriesByWork(entries, activeEntryId, timersInPeriod(timers, monthStart))
+        : null,
+    [entries, view, pending, activeEntryId, timers, monthStart],
   )
   const { groups, nextChangeAt } = workGroups ? orderClockifyWorkGroups(workGroups, groupSort) : { groups: null }
   const [, refreshOrder] = useReducer(value => value + 1, 0)
   useEffect(() => {
     if (nextChangeAt === undefined) return
-    const timer = window.setTimeout(refreshOrder, nextChangeAt - Date.now())
+    const timer = window.setTimeout(refreshOrder, Math.min(nextChangeAt - Date.now(), 2_147_483_647))
     return () => window.clearTimeout(timer)
   }, [nextChangeAt])
 
@@ -830,7 +791,7 @@ type ClockifyWorkSectionProps = {
 
 function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
   const { group, controls } = props
-  const { provider, title, entries, completedMs, runningSince } = group
+  const { provider, title, entries, completedMs, running } = group
   const [expanded, setExpanded] = useState(false)
   const Icon = provider === 'linear' ? LinearIcon : provider === 'github' ? IconBrandGithub : ClockifyIcon
 
@@ -847,10 +808,10 @@ function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
           {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
         </span>
         <span className="flex w-32 items-center justify-end gap-2 font-semibold tabular-nums">
-          {runningSince ? (
+          {running.length ? (
             <>
               <span className="status status-success" aria-label="Running" role="status" />
-              <RunningTimerElapsed start={runningSince} completedMs={completedMs} />
+              <RunningTimerElapsed timers={running} completedMs={completedMs} />
             </>
           ) : (
             formatShortDuration(completedMs)
@@ -865,7 +826,7 @@ function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
 }
 
 type ClockifyEntriesTableProps = ClockifyEntryControls & {
-  entries: SyncedClockifyTimeEntry[]
+  entries: ClockifyGroupRow[]
   includeDate: boolean
 }
 
@@ -909,62 +870,90 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
         </thead>
         <tbody>
           {entries.length ? (
-            entries.map(syncedEntry => (
-              <tr key={syncedEntry.id}>
-                <td className="w-12 min-w-12 text-center">
-                  <ClockifyEntryTrackingButton
-                    active={syncedEntry.id === activeEntryId}
-                    entry={syncedEntry.entry}
-                    onAddTime={onAddTime}
-                    onResume={onResume}
-                    onStop={onStop}
-                    resuming={resumingEntryId === syncedEntry.id}
-                    stopping={stoppingEntryId === syncedEntry.id}
-                  />
-                </td>
-                <td className="w-full min-w-0" title={getClockifyTimeEntryTitle(syncedEntry.entry)}>
-                  <div className="truncate">{getClockifyTimeEntryTitle(syncedEntry.entry)}</div>
-                </td>
-                <td className="whitespace-nowrap tabular-nums">
-                  {formatEntryTimeRange(
-                    syncedEntry.entry.timeInterval?.start,
-                    syncedEntry.entry.timeInterval?.end,
-                    includeDate,
-                    timeZone,
-                  )}
-                </td>
-                <td className="whitespace-nowrap tabular-nums">
-                  {syncedEntry.entry.timeInterval?.end ? (
-                    formatEntryDuration(syncedEntry.entry)
-                  ) : syncedEntry.id === activeEntryId ? (
-                    <RunningTimerElapsed start={syncedEntry.entry.timeInterval?.start} />
-                  ) : (
-                    'n/a'
-                  )}
-                </td>
-                <td className="w-20 min-w-20 text-center">
-                  <div className="join" role="group" aria-label="Entry actions">
-                    <button
-                      className="btn btn-square btn-ghost btn-primary btn-xs join-item"
-                      type="button"
-                      aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                      title="Edit entry"
-                      disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
-                      onClick={() => onEdit(syncedEntry.entry)}>
-                      <IconPencil className="size-3.5" />
-                    </button>
-                    <button
-                      className="btn btn-square btn-ghost btn-error btn-xs join-item"
-                      type="button"
-                      aria-label={`Delete ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                      title="Delete entry"
-                      onClick={() => onDelete(syncedEntry)}>
-                      <IconTrash className="size-3.5" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))
+            entries.map(syncedEntry =>
+              'estimate' in syncedEntry ? (
+                <tr key={syncedEntry.id}>
+                  <td className="text-center">
+                    {!syncedEntry.entry.timeInterval?.end && (
+                      <span role="status" aria-label="Running" className="status status-success" />
+                    )}
+                  </td>
+                  <td className="truncate" title={getClockifyTimeEntryTitle(syncedEntry.entry)}>
+                    {getClockifyTimeEntryTitle(syncedEntry.entry)}
+                  </td>
+                  <td className="text-base-content/60">
+                    {syncedEntry.entry.timeInterval?.end
+                      ? 'Saving…'
+                      : syncedEntry.internal
+                        ? 'Concurrent timer'
+                        : 'Clockify timer'}
+                  </td>
+                  <td className="whitespace-nowrap tabular-nums">
+                    {syncedEntry.entry.timeInterval?.end ? (
+                      formatEntryDuration(syncedEntry.entry)
+                    ) : (
+                      <RunningTimerElapsed start={syncedEntry.startedAt} />
+                    )}
+                  </td>
+                  <td />
+                </tr>
+              ) : (
+                <tr key={syncedEntry.id}>
+                  <td className="w-12 min-w-12 text-center">
+                    <ClockifyEntryTrackingButton
+                      active={syncedEntry.id === activeEntryId}
+                      entry={syncedEntry.entry}
+                      onAddTime={onAddTime}
+                      onResume={onResume}
+                      onStop={onStop}
+                      resuming={resumingEntryId === syncedEntry.id}
+                      stopping={stoppingEntryId === syncedEntry.id}
+                    />
+                  </td>
+                  <td className="w-full min-w-0" title={getClockifyTimeEntryTitle(syncedEntry.entry)}>
+                    <div className="truncate">{getClockifyTimeEntryTitle(syncedEntry.entry)}</div>
+                  </td>
+                  <td className="whitespace-nowrap tabular-nums">
+                    {formatEntryTimeRange(
+                      syncedEntry.entry.timeInterval?.start,
+                      syncedEntry.entry.timeInterval?.end,
+                      includeDate,
+                      timeZone,
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap tabular-nums">
+                    {syncedEntry.entry.timeInterval?.end ? (
+                      formatEntryDuration(syncedEntry.entry)
+                    ) : syncedEntry.id === activeEntryId ? (
+                      <RunningTimerElapsed start={syncedEntry.entry.timeInterval?.start} />
+                    ) : (
+                      'n/a'
+                    )}
+                  </td>
+                  <td className="w-20 min-w-20 text-center">
+                    <div className="join" role="group" aria-label="Entry actions">
+                      <button
+                        className="btn btn-square btn-ghost btn-primary btn-xs join-item"
+                        type="button"
+                        aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
+                        title="Edit entry"
+                        disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
+                        onClick={() => onEdit(syncedEntry.entry)}>
+                        <IconPencil className="size-3.5" />
+                      </button>
+                      <button
+                        className="btn btn-square btn-ghost btn-error btn-xs join-item"
+                        type="button"
+                        aria-label={`Delete ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
+                        title="Delete entry"
+                        onClick={() => onDelete(syncedEntry)}>
+                        <IconTrash className="size-3.5" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ),
+            )
           ) : (
             <tr>
               <td className="text-base-content/60" colSpan={5}>
@@ -978,19 +967,16 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
   )
 }
 
-function ClockifyEntryDeleteDialog({
-  entry,
-  timeZone,
-  pending,
-  onCancel,
-  onConfirm,
-}: {
+type ClockifyEntryDeleteDialogProps = {
   entry: TimeEntryWithRatesDtoV1
   timeZone?: string
   pending: boolean
   onCancel: () => void
   onConfirm: () => void
-}) {
+}
+
+function ClockifyEntryDeleteDialog(props: ClockifyEntryDeleteDialogProps) {
+  const { entry, timeZone, pending, onCancel, onConfirm } = props
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
@@ -1041,15 +1027,7 @@ function ClockifyEntryDeleteDialog({
   )
 }
 
-function ClockifyEntryTrackingButton({
-  active,
-  entry,
-  onAddTime,
-  onResume,
-  onStop,
-  resuming,
-  stopping,
-}: {
+type ClockifyEntryTrackingButtonProps = {
   active: boolean
   entry: TimeEntryWithRatesDtoV1
   onAddTime: (entry: TimeEntryWithRatesDtoV1) => void
@@ -1057,7 +1035,10 @@ function ClockifyEntryTrackingButton({
   onStop: (entry: TimeEntryWithRatesDtoV1) => void
   resuming: boolean
   stopping: boolean
-}) {
+}
+
+function ClockifyEntryTrackingButton(props: ClockifyEntryTrackingButtonProps) {
+  const { active, entry, onAddTime, onResume, onStop, resuming, stopping } = props
   const entryTitle = getClockifyTimeEntryTitle(entry)
 
   if (active) {
@@ -1107,15 +1088,14 @@ function ClockifyEntryTrackingButton({
   )
 }
 
-function RunningTimerView({
-  entry,
-  onStop,
-  stopping,
-}: {
+type RunningTimerViewProps = {
   entry: TimeEntryWithRatesDtoV1
   onStop: (entry: TimeEntryWithRatesDtoV1) => void
   stopping: boolean
-}) {
+}
+
+function RunningTimerView(props: RunningTimerViewProps) {
+  const { entry, onStop, stopping } = props
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
       <div className="grid min-w-0 gap-2">
@@ -1146,34 +1126,6 @@ function RunningTimerView({
   )
 }
 
-type RunningTimerElapsedProps = {
-  start: string | undefined
-  completedMs?: number
-}
-
-function RunningTimerElapsed(props: RunningTimerElapsedProps) {
-  const { start, completedMs = 0 } = props
-  const stopwatchOffset = useMemo(() => getStopwatchOffsetTimestamp(start), [start])
-  const { totalSeconds } = useStopwatch({
-    autoStart: Boolean(stopwatchOffset),
-    interval: 1000,
-    offsetTimestamp: stopwatchOffset ?? undefined,
-  })
-
-  return formatShortDuration(completedMs + totalSeconds * 1000)
-}
-
-function getStopwatchOffsetTimestamp(startValue: string | undefined) {
-  const start = parseDate(startValue)
-
-  if (!start) {
-    return null
-  }
-
-  const elapsedMilliseconds = Math.max(0, Date.now() - start.getTime())
-  return new Date(Date.now() + elapsedMilliseconds)
-}
-
 function parseDate(value: string | undefined) {
   if (!value) {
     return null
@@ -1181,10 +1133,6 @@ function parseDate(value: string | undefined) {
 
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
-}
-
-function toClockifyReportDate(date: Date) {
-  return date.toISOString().replace(/Z$/, '')
 }
 
 function formatEntryTimeRange(

@@ -2,14 +2,14 @@ import type { TimeEntryWithRatesDtoV1 } from '../services/clockify/generated/clo
 import type { ClockifyTimeEntryInterval } from '../services/clockify/time-entry-interval'
 import type { ReactNode } from 'react'
 
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { useEffect, useId, useRef, useState } from 'react'
 
-import { queryKeys } from '../lib/query-client'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { cacheClockifyEntryResult } from '../services/clockify/sync'
 import { MissingClockifyProjectError } from '../services/clockify/time-entries'
 import { getClockifyTimeEntryIntervalFromMinutes } from '../services/clockify/time-entry-interval'
+import { invalidateTracking } from '../services/tracking/coordinator'
 import { getErrorMessage } from '../utils/errors'
 import { appToast } from './AppToaster'
 
@@ -42,16 +42,8 @@ export function ClockifyEntryTimeDialog(props: ClockifyEntryTimeFormProps) {
   )
 }
 
-export function ClockifyEntryTimeForm({
-  children,
-  description,
-  entry,
-  workspaceId,
-  onCancel,
-  onMutate,
-  onSave,
-}: ClockifyEntryTimeFormProps) {
-  const queryClient = useQueryClient()
+export function ClockifyEntryTimeForm(props: ClockifyEntryTimeFormProps) {
+  const { children, description, entry, workspaceId, onCancel, onMutate, onSave } = props
   const titleId = useId()
   const [times, setTimes] = useState(() => {
     const end = new Date(entry?.timeInterval?.end ?? Date.now())
@@ -121,8 +113,7 @@ export function ClockifyEntryTimeForm({
         }
       }
       appToast.success(entry ? 'Clockify entry updated' : 'Clockify entry added')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
+      invalidateTracking()
       onCancel()
     },
   })

@@ -2,18 +2,18 @@ import type { TrackedTimer } from '../services/tracking/store'
 
 import { IconPlayerStop, IconRefresh, IconX } from '@tabler/icons-react'
 import { useMutation } from '@tanstack/react-query'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import { useDexieQuery } from '../hooks/useDexieQuery'
+import { useDashboardTimers } from '../hooks/useDashboardTimers'
+import { useTimerNow } from '../hooks/useTimerNow'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { dismissTrackedTimer, refreshStoppedTimer, stopTrackedTimer } from '../services/tracking/coordinator'
-import { describeTrackedTimer, readTrackedTimers } from '../services/tracking/store'
 import { getErrorMessage } from '../utils/errors'
+import { formatTimerClock } from '../utils/live-timers'
 import { appToast } from './AppToaster'
 
-export function ConcurrentTimers({ userId }: { userId?: string }) {
-  const read = useCallback(() => (userId ? readTrackedTimers(userId) : Promise.resolve([])), [userId])
-  const timers = useDexieQuery(read, userId)
+export function ConcurrentTimers() {
+  const { trackedTimers: timers } = useDashboardTimers()
   const rows = useMemo(
     () =>
       timers.data?.filter(
@@ -27,7 +27,7 @@ export function ConcurrentTimers({ userId }: { userId?: string }) {
       <div className="flex justify-end">
         <button
           type="button"
-          className="btn btn-square btn-ghost text-error hover:bg-error/10 btn-xs"
+          className="btn btn-square btn-ghost btn-error btn-xs"
           aria-label="Retry loading concurrent timers"
           onClick={timers.retry}>
           <IconRefresh className="size-4" />
@@ -36,7 +36,7 @@ export function ConcurrentTimers({ userId }: { userId?: string }) {
     )
   if (!rows.length) return null
   return (
-    <ul aria-label="Concurrent timers" className="divide-base-content/10 border-base-content/10 mt-2 divide-y border-t">
+    <ul aria-label="Concurrent timers" className="list border-base-content/10 mt-2 border-t">
       {rows.map(timer => (
         <ConcurrentTimerRow key={timer.timerId} timer={timer} />
       ))}
@@ -44,21 +44,16 @@ export function ConcurrentTimers({ userId }: { userId?: string }) {
   )
 }
 
-function ConcurrentTimerRow({ timer }: { timer: TrackedTimer }) {
-  const [now, setNow] = useState(Date.now)
+type TimerProps = { timer: TrackedTimer }
+
+function ConcurrentTimerRow(props: TimerProps) {
+  const { timer } = props
   const [confirmDismiss, setConfirmDismiss] = useState(false)
   const dismissDialogRef = useRef<HTMLDialogElement>(null)
   const dismissTitleId = useId()
   useEffect(() => {
     if (confirmDismiss) dismissDialogRef.current?.showModal()
   }, [confirmDismiss])
-  useEffect(() => {
-    if (timer.endedAt) return
-    const interval = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(interval)
-  }, [timer.endedAt])
-  const seconds = describeTrackedTimer(timer, now).elapsedSeconds
-  const elapsed = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
   const save = useMutation({
     mutationFn: (retry: boolean) => stopTrackedTimer(timer.timerId, retry),
     onMutate: () => clockifyEntryCache.getLifecycle(),
@@ -69,42 +64,41 @@ function ConcurrentTimerRow({ timer }: { timer: TrackedTimer }) {
     onError: error => appToast.error('Could not dismiss timer', { description: getErrorMessage(error) }),
   })
   const failed = timer.state === 'failed' || save.isError
-  const busy = save.isPending || dismiss.isPending || timer.state === 'saving' || timer.state === 'starting'
+  const busy = dismiss.isPending
   const title = timer.body.description || 'Untitled timer'
   if (save.isPending) return null
   return (
-    <li className="py-2 text-sm" data-timer-id={timer.timerId}>
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="truncate" title={title}>
-            {title}
-          </div>
-          {!!timer.callerId && <div className="text-base-content/60 truncate text-xs">{timer.callerId}</div>}
+    <li className="list-row items-center gap-2 px-0 py-2" data-timer-id={timer.timerId}>
+      <div className="list-col-grow min-w-0">
+        <div className="truncate" title={title}>
+          {title}
         </div>
-        <span className={`font-mono tabular-nums ${failed ? 'text-warning' : ''}`}>{elapsed}</span>
-        {(failed || !timer.endedAt) && (
-          <button
-            type="button"
-            className={`btn btn-square btn-ghost btn-xs ${failed ? 'text-warning hover:bg-warning/10' : 'text-error hover:bg-error/10'}`}
-            aria-label={`${failed ? 'Retry saving' : 'Stop'} ${title}`}
-            disabled={busy}
-            onClick={() => save.mutate(failed)}>
-            {failed ? <IconRefresh className="size-4" /> : <IconPlayerStop className="size-4" />}
-          </button>
-        )}
-        {timer.state === 'failed' && (
-          <button
-            type="button"
-            className="btn btn-square btn-ghost text-error hover:bg-error/10 btn-xs"
-            aria-label={`Dismiss ${title}`}
-            aria-haspopup="dialog"
-            title="Dismiss timer"
-            disabled={busy}
-            onClick={() => setConfirmDismiss(true)}>
-            <IconX className="size-4" />
-          </button>
-        )}
+        {failed && <div className="text-warning text-xs">Unsaved</div>}
+        {!!timer.callerId && <div className="text-base-content/60 truncate text-xs">{timer.callerId}</div>}
       </div>
+      <span className={`font-mono tabular-nums ${failed ? 'text-warning' : ''}`}>
+        <ConcurrentElapsed timer={timer} />
+      </span>
+      <button
+        type="button"
+        className={`btn btn-square btn-ghost btn-xs ${failed ? 'btn-warning' : 'btn-error'}`}
+        aria-label={`${failed ? 'Retry saving' : 'Stop'} ${title}`}
+        disabled={busy}
+        onClick={() => save.mutate(failed)}>
+        {failed ? <IconRefresh className="size-4" /> : <IconPlayerStop className="size-4" />}
+      </button>
+      {timer.state === 'failed' && (
+        <button
+          type="button"
+          className="btn btn-square btn-ghost btn-error btn-xs"
+          aria-label={`Dismiss ${title}`}
+          aria-haspopup="dialog"
+          title="Dismiss timer"
+          disabled={busy}
+          onClick={() => setConfirmDismiss(true)}>
+          <IconX className="size-4" />
+        </button>
+      )}
       {timer.state === 'failed' && confirmDismiss && (
         <dialog
           ref={dismissDialogRef}
@@ -127,7 +121,9 @@ function ConcurrentTimerRow({ timer }: { timer: TrackedTimer }) {
             </div>
             <div className="grid gap-1">
               <p className="text-sm wrap-anywhere">{title}</p>
-              <p className="text-base-content/60 text-xs tabular-nums">{elapsed}</p>
+              <p className="text-base-content/60 text-xs tabular-nums">
+                <ConcurrentElapsed timer={timer} />
+              </p>
             </div>
             <div className="modal-action mt-0">
               <button
@@ -155,4 +151,10 @@ function ConcurrentTimerRow({ timer }: { timer: TrackedTimer }) {
       )}
     </li>
   )
+}
+
+function ConcurrentElapsed(props: TimerProps) {
+  const { timer } = props
+  const now = useTimerNow()
+  return formatTimerClock(timer.startedAt, now, timer.endedAt)
 }
