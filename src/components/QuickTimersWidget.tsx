@@ -10,7 +10,7 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { capitalCase } from 'change-case'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -18,10 +18,8 @@ import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 
 import { useClockifyTimerProject } from '../hooks/useClockifyTimerProject'
-import { queryKeys } from '../lib/query-client'
-import { clockify } from '../services/clockify/client'
-import { getRunningClockifyTimeEntries, MissingClockifyProjectError } from '../services/clockify/time-entries'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
+import { useDashboardTimers } from '../hooks/useDashboardTimers'
+import { MissingClockifyProjectError } from '../services/clockify/time-entries'
 import {
   createQuickTimerTimeEntry,
   persistQuickTimerActiveEntry,
@@ -29,6 +27,7 @@ import {
   resolveQuickTimerValues,
 } from '../services/quick-timers/timers'
 import { useStorage } from '../services/storage/useStorage'
+import { invalidateTracking } from '../services/tracking/coordinator'
 import { cx } from '../utils/cx'
 import { getErrorMessage } from '../utils/errors'
 import { parseTemplateTokens } from '../utils/templates'
@@ -80,44 +79,18 @@ export function QuickTimersWidget() {
   const [quickTimersEnabled] = useStorage('quickTimersEnabled')
   const [quickTimersActiveEntry] = useStorage('quickTimersActiveEntry')
   const normalizedColumns = normalizeQuickTimerColumns(quickTimersColumns)
-  const clockifyUserQuery = useQuery({
-    enabled: quickTimersEnabled,
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    staleTime: 5 * 60_000,
-  })
-  const clockifyWorkspacesQuery = useQuery({
-    enabled: quickTimersEnabled,
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    staleTime: 5 * 60_000,
-  })
-  const selectedClockifyWorkspace = useMemo(() => {
-    const user = clockifyUserQuery.data
-    const workspaces = clockifyWorkspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [clockifyUserQuery.data, clockifyWorkspacesQuery.data])
-  const runningEntryQuery = useQuery({
-    enabled: Boolean(quickTimersEnabled && clockifyUserQuery.data?.id && selectedClockifyWorkspace?.id),
-    queryKey: queryKeys.clockify.runningEntry({
-      params: { userId: clockifyUserQuery.data?.id, workspaceId: selectedClockifyWorkspace?.id },
-    }),
-    queryFn: () => getRunningClockifyTimeEntries(clockifyUserQuery.data!.id!, selectedClockifyWorkspace!.id!),
-    refetchInterval: 15 * 60_000,
-    staleTime: 60_000,
-  })
-  const runningEntry = useMemo(() => {
-    const runningEntries = runningEntryQuery.data ?? []
-    return runningEntries.find(entry => entry.userId === clockifyUserQuery.data?.id) ?? runningEntries[0] ?? null
-  }, [clockifyUserQuery.data?.id, runningEntryQuery.data])
+  const { runningEntry, timers } = useDashboardTimers()
   const activeQuickTimerId =
     runningEntry?.id === quickTimersActiveEntry?.entryId ? quickTimersActiveEntry?.quickTimerId : undefined
 
+  const activePresets = useMemo(() => {
+    const ids = new Set<string>()
+    if (activeQuickTimerId) ids.add(activeQuickTimerId)
+    for (const timer of timers) {
+      if (timer.end === undefined && timer.internal?.source === 'quick_timer') ids.add(timer.internal.sourceId)
+    }
+    return ids
+  }, [activeQuickTimerId, timers])
   if (!quickTimersEnabled) {
     return null
   }
@@ -176,11 +149,11 @@ export function QuickTimersWidget() {
             <div className="flex min-w-0 items-center gap-4">
               <IconTimeDuration15 className="text-primary size-6" />
               <div className="min-w-0">
-                <h2 className="text-base leading-6 font-semibold">Quick Timers</h2>
+                <h2 className="card-title text-base leading-6">Quick Timers</h2>
                 <p className="text-base-content/60 truncate text-sm">Reusable time presets</p>
               </div>
             </div>
-            <div className="flex items-center gap-4">
+            <div className="card-actions items-center gap-4">
               {!!quickTimers.length && (
                 <button
                   className="btn btn-square btn-ghost btn-sm"
@@ -245,7 +218,7 @@ export function QuickTimersWidget() {
                       'border-base-content/10 group-focus-visible:outline-primary grid h-[60px] w-full place-items-center rounded-md border transition-colors group-focus-visible:outline-2 group-focus-visible:outline-offset-2',
                       editingQuickTimers
                         ? 'bg-warning text-warning-content group-hover:bg-warning/80'
-                        : activeQuickTimerId === quickTimer.id
+                        : activePresets.has(quickTimer.id)
                           ? 'tracking-active-surface group-hover:bg-accent/40'
                           : 'bg-base-200 group-hover:bg-primary group-hover:text-primary-content',
                     )}>
@@ -289,7 +262,8 @@ export function QuickTimersWidget() {
   )
 }
 
-function QuickTimerForm({ onCancel, quickTimerId }: QuickTimerFormProps) {
+function QuickTimerForm(props: QuickTimerFormProps) {
+  const { onCancel, quickTimerId } = props
   const [quickTimers, setQuickTimers] = useStorage('quickTimers')
   const quickTimer = quickTimerId ? quickTimers.find(timer => timer.id === quickTimerId) : null
   const defaultValues = useMemo(
@@ -461,8 +435,8 @@ function QuickTimerForm({ onCancel, quickTimerId }: QuickTimerFormProps) {
   )
 }
 
-function QuickTimerStartForm({ manual, onCancel, quickTimerId }: QuickTimerStartFormProps) {
-  const queryClient = useQueryClient()
+function QuickTimerStartForm(props: QuickTimerStartFormProps) {
+  const { manual, onCancel, quickTimerId } = props
   const [clockifyBillable] = useStorage('clockifyBillable')
   const clockifyTimerProject = useClockifyTimerProject()
   const [quickTimers] = useStorage('quickTimers')
@@ -529,9 +503,7 @@ function QuickTimerStartForm({ manual, onCancel, quickTimerId }: QuickTimerStart
       }
 
       appToast.success(`Started timer for ${quickTimer?.name ?? 'Quick Timer'}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
       onCancel()
     },
   })
@@ -613,7 +585,10 @@ function QuickTimerStartForm({ manual, onCancel, quickTimerId }: QuickTimerStart
   )
 }
 
-function QuickTimerIcon({ icon }: { icon?: string }) {
+type QuickTimerIconProps = { icon?: string }
+
+function QuickTimerIcon(props: QuickTimerIconProps) {
+  const { icon } = props
   const svg = getSafeSvgIcon(icon)
 
   if (!svg) {

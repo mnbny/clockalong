@@ -8,20 +8,19 @@ import {
   IconTagPlus,
   IconX,
 } from '@tabler/icons-react'
-import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueries } from '@tanstack/react-query'
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAppAuth } from '../hooks/useAppAuth'
 import { useClockifyTimerProject } from '../hooks/useClockifyTimerProject'
+import { useDashboardTimers } from '../hooks/useDashboardTimers'
 import { useDexieQuery } from '../hooks/useDexieQuery'
 import { queryKeys } from '../lib/query-client'
-import { clockify } from '../services/clockify/client'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
-import { queryClockifySummaries } from '../services/clockify/entry-queries'
+import { queryClockifySummaries, readDisplayTimers } from '../services/clockify/entry-queries'
 import { cacheClockifyEntryResult } from '../services/clockify/sync'
-import { getRunningClockifyTimeEntries, MissingClockifyProjectError } from '../services/clockify/time-entries'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
+import { MissingClockifyProjectError } from '../services/clockify/time-entries'
 import { db } from '../services/db'
 import { getGithubRepositoryLabels } from '../services/github/labels'
 import {
@@ -52,14 +51,16 @@ import {
 } from '../services/github/work-item-summaries'
 import { type GithubSelectedLabel, type GithubSelectedRepository } from '../services/storage/config'
 import { useStorage } from '../services/storage/useStorage'
+import { invalidateTracking } from '../services/tracking/coordinator'
 import { cx } from '../utils/cx'
 import { getErrorMessage } from '../utils/errors'
+import { groupTimersBySource, hasActiveTimer, type LiveTimer, timerEntry } from '../utils/live-timers'
 import { appToast } from './AppToaster'
 import { ClockifyEntryTimeDialog } from './ClockifyEntryTimeDialog'
 import { GithubAuthorPicker } from './GithubAuthorPicker'
-import { LastTrackedCell, TotalTrackedAmountCell, TotalTrackedCell } from './TrackingSummaryCells'
+import { trackingSummaryColumns, type TrackingTableMeta } from './TrackingSummaryCells'
 
-type GithubWorkItemTableMeta = {
+type GithubWorkItemTableMeta = TrackingTableMeta & {
   activeGithubWorkItemId: string | null
   onAddTime: (workItem: SyncedGithubWorkItem) => void
   onStartTracking: (workItem: SyncedGithubWorkItem) => void
@@ -129,30 +130,7 @@ const githubWorkItemColumns: Array<ColumnDef<GithubWorkItemWithTracking>> = [
       )
     },
   },
-  {
-    accessorKey: 'lastTrackedAt',
-    header: 'Tracked',
-    cell: info => <LastTrackedCell lastTrackedAt={info.getValue<string | null>()} />,
-  },
-  {
-    accessorKey: 'totalTrackedSeconds',
-    header: 'Total',
-    cell: info => <TotalTrackedCell totalTrackedSeconds={info.getValue<number | null>()} />,
-  },
-  {
-    accessorKey: 'totalTrackedAmount',
-    header: 'Value',
-    cell: info => {
-      const workItem = info.row.original
-
-      return (
-        <TotalTrackedAmountCell
-          totalTrackedAmount={info.getValue<number | null>()}
-          totalTrackedAmountCurrency={workItem.totalTrackedAmountCurrency}
-        />
-      )
-    },
-  },
+  ...trackingSummaryColumns<GithubWorkItemWithTracking>(),
   {
     id: 'externalLink',
     header: () => <span className="sr-only">Open</span>,
@@ -190,7 +168,6 @@ export function GitHubWidget() {
 }
 
 function GitHubWidgetContent() {
-  const queryClient = useQueryClient()
   const [manualWorkItem, setManualWorkItem] = useState<SyncedGithubWorkItem | null>(null)
   const [clockifyBillable] = useStorage('clockifyBillable')
   const clockifyTimerProject = useClockifyTimerProject()
@@ -287,11 +264,11 @@ function GitHubWidgetContent() {
         viewerId: githubViewer?.id ?? 0,
       },
     }),
-    queryFn: ({ pageParam, signal }) =>
+    queryFn: context =>
       fetchClosedGithubPullRequestsPage({
-        pageParam,
+        pageParam: context.pageParam,
         repositories: sortedRepositories,
-        signal,
+        signal: context.signal,
         viewerId: githubViewer!.id,
       }),
     getNextPageParam: lastPage => lastPage.nextPageParam,
@@ -309,80 +286,37 @@ function GitHubWidgetContent() {
   const hasNextClosedPage =
     safeClosedPageIndex + 1 < loadedClosedPageCount || Boolean(closedPullRequestsQuery.hasNextPage)
 
-  const clockifyUserQuery = useQuery({
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    staleTime: 5 * 60_000,
-  })
-  const clockifyWorkspacesQuery = useQuery({
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    staleTime: 5 * 60_000,
-  })
-  const selectedClockifyWorkspace = useMemo(() => {
-    const user = clockifyUserQuery.data
-    const workspaces = clockifyWorkspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [clockifyUserQuery.data, clockifyWorkspacesQuery.data])
-  const runningEntryQuery = useQuery({
-    enabled: Boolean(clockifyUserQuery.data?.id && selectedClockifyWorkspace?.id),
-    queryKey: queryKeys.clockify.runningEntry({
-      params: { userId: clockifyUserQuery.data?.id, workspaceId: selectedClockifyWorkspace?.id },
-    }),
-    queryFn: () => getRunningClockifyTimeEntries(clockifyUserQuery.data!.id!, selectedClockifyWorkspace!.id!),
-    refetchInterval: 15 * 60_000,
-    staleTime: 60_000,
-  })
-  const runningEntry = useMemo(() => {
-    const runningEntries = runningEntryQuery.data ?? []
-    return runningEntries.find(entry => entry.userId === clockifyUserQuery.data?.id) ?? runningEntries[0] ?? null
-  }, [clockifyUserQuery.data?.id, runningEntryQuery.data])
+  const { userId, workspaceId, runningEntry, timers: dashboardTimers } = useDashboardTimers()
   const visibleWorkItems = showClosedPullRequests ? closedPageWorkItems : openWorkItems
   const readTracking = useCallback(
-    (signal: AbortSignal) => {
-      const userId = clockifyUserQuery.data?.id
-      const workspaceId = selectedClockifyWorkspace?.id
+    async (signal: AbortSignal) => {
       if (!userId || !workspaceId || (showClosedPullRequests && !visibleWorkItems.length)) {
-        return Promise.resolve(emptyClockifySummaries)
+        return undefined
       }
-      return queryClockifySummaries(
+      const display = await readDisplayTimers(db, { userId, workspaceId }, dashboardTimers)
+      const summaries = await queryClockifySummaries(
         db,
         { userId, workspaceId },
         visibleWorkItems,
         item => item.id,
         getGithubWorkItemInternalRef,
-        runningEntryQuery.data ?? [],
+        display,
         new Date(),
         Infinity,
         signal,
         async entries => resolveGithubClockifyEntryOwners(entries, queryOptions.scope),
       )
+      const owners = resolveGithubClockifyEntryOwners(display.timers.map(timerEntry), queryOptions.scope)
+      return { summaries, timers: groupTimersBySource(display.timers, 'github', owners) }
     },
-    [
-      clockifyUserQuery.data?.id,
-      selectedClockifyWorkspace?.id,
-      visibleWorkItems,
-      runningEntryQuery.data,
-      queryOptions.scope,
-    ],
+    [userId, workspaceId, visibleWorkItems, dashboardTimers, queryOptions.scope, showClosedPullRequests],
   )
   const trackingQuery = useDexieQuery(
     readTracking,
-    JSON.stringify([
-      scopeKey,
-      clockifyUserQuery.data?.id,
-      selectedClockifyWorkspace?.id,
-      showClosedPullRequests,
-      safeClosedPageIndex,
-    ]),
+    JSON.stringify([scopeKey, userId, workspaceId, showClosedPullRequests, safeClosedPageIndex]),
   )
   const workItemsWithTracking = useMemo(
-    () => mergeGithubWorkItemTimeSummaries(visibleWorkItems, trackingQuery.data ?? emptyClockifySummaries),
+    () => mergeGithubWorkItemTimeSummaries(visibleWorkItems, trackingQuery.data?.summaries ?? emptyClockifySummaries),
     [visibleWorkItems, trackingQuery.data],
   )
   const workItemDescriptions = useMemo(
@@ -404,12 +338,8 @@ function GitHubWidgetContent() {
       workItemsWithTracking,
     ],
   )
-  const activeGithubWorkItemId = useMemo(() => {
-    if (showClosedPullRequests || !runningEntry) return null
-    const ownerId = resolveGithubWorkItemIdFromDescription(runningEntry.description, queryOptions.scope)
-    if (!ownerId) return null
-    return workItemsWithTracking.some(item => item.id === ownerId) ? ownerId : null
-  }, [workItemsWithTracking, queryOptions.scope, runningEntry, showClosedPullRequests])
+  const activeGithubWorkItemId = resolveGithubWorkItemIdFromDescription(runningEntry?.description, queryOptions.scope)
+  const timers = trackingQuery.data?.timers ?? new Map<string, LiveTimer[]>()
   const fetchAndAdvanceClosedPage = async (nextIndex: number) => {
     if (closedPullRequestsQuery.isFetchingNextPage || !closedPullRequestsQuery.hasNextPage) return
     const requestKey = closedPaginationKey
@@ -455,9 +385,7 @@ function GitHubWidgetContent() {
     },
     onSuccess: (_, item) => {
       appToast.success(`Started timer for ${getGithubWorkItemLabel(item)}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const stopTrackingMutation = useMutation({
@@ -480,7 +408,8 @@ function GitHubWidgetContent() {
         description: getErrorMessage(error),
       })
     },
-    onSuccess: async ({ entry, original }, item, lifecycle) => {
+    onSuccess: async (result, item, lifecycle) => {
+      const { entry, original } = result
       try {
         await cacheClockifyEntryResult(entry, original, lifecycle)
       } catch (error) {
@@ -488,9 +417,7 @@ function GitHubWidgetContent() {
         appToast.warning('Timer stopped, but the local cache could not be updated.')
       }
       appToast.success(`Stopped timer for ${getGithubWorkItemLabel(item)}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const pendingWorkItemId = startTrackingMutation.isPending ? startTrackingMutation.variables?.id : null
@@ -510,9 +437,11 @@ function GitHubWidgetContent() {
   const table = useReactTable({
     data: workItemsWithTracking,
     columns: showClosedPullRequests ? closedGithubWorkItemColumns : githubWorkItemColumns,
+    getRowId: item => item.id,
     getCoreRowModel: githubWorkItemTableCoreRowModel,
     meta: {
       activeGithubWorkItemId,
+      timers,
       onAddTime: setManualWorkItem,
       onStartTracking: handleStartTracking,
       onStopTracking: handleStopTracking,
@@ -528,12 +457,12 @@ function GitHubWidgetContent() {
           <div className="flex min-w-0 items-center gap-4">
             <IconBrandGithub className="text-primary size-6" />
             <div className="min-w-0">
-              <h2 className="text-base leading-6 font-semibold">GitHub</h2>
+              <h2 className="card-title text-base leading-6">GitHub</h2>
               <p className="text-base-content/60 truncate text-sm">Pull requests from active repositories</p>
             </div>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-4">
+          <div className="card-actions min-w-0 items-center justify-end gap-4">
             {!showClosedPullRequests && (
               <>
                 <GithubAuthorPicker
@@ -599,7 +528,7 @@ function GitHubWidgetContent() {
               <col className="w-12" />
               <col className="w-full" />
               <col className="w-28" />
-              <col className="w-20" />
+              <col className="w-24" />
               <col className="w-24" />
               <col className="w-12" />
             </colgroup>
@@ -618,7 +547,7 @@ function GitHubWidgetContent() {
               {table.getRowModel().rows.map(row => (
                 <tr
                   key={row.id}
-                  className={row.original.id === activeGithubWorkItemId ? 'tracking-active-row' : undefined}>
+                  className={hasActiveTimer(timers.get(row.original.id)) ? 'tracking-active-row' : undefined}>
                   {row.getVisibleCells().map(cell =>
                     cell.column.id === 'identifier' ? (
                       <th key={cell.id} className={getGithubWorkItemTableCellClassName(cell.column.id)} scope="row">
@@ -798,15 +727,7 @@ function GitHubWidgetContent() {
   )
 }
 
-function StartTrackingButton({
-  active,
-  onAddTime,
-  onStartTracking,
-  onStopTracking,
-  pending,
-  stopping,
-  workItem,
-}: {
+type StartTrackingButtonProps = {
   active: boolean
   onAddTime: (workItem: SyncedGithubWorkItem) => void
   onStartTracking: (workItem: SyncedGithubWorkItem) => void
@@ -814,7 +735,10 @@ function StartTrackingButton({
   pending: boolean
   stopping: boolean
   workItem: SyncedGithubWorkItem
-}) {
+}
+
+function StartTrackingButton(props: StartTrackingButtonProps) {
+  const { active, onAddTime, onStartTracking, onStopTracking, pending, stopping, workItem } = props
   const pressButton = active ? onStopTracking : onStartTracking
   const handleMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.button !== 0 || event.ctrlKey) {
@@ -888,7 +812,8 @@ type GithubLabelPickerProps = {
   onChange: (labels: GithubSelectedLabel[]) => Promise<void>
 }
 
-function GithubLabelPicker({ onChange, repositories, selectedLabels }: GithubLabelPickerProps) {
+function GithubLabelPicker(props: GithubLabelPickerProps) {
+  const { onChange, repositories, selectedLabels } = props
   const dialogRef = useRef<HTMLDialogElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -1124,7 +1049,10 @@ function GithubLabelPicker({ onChange, repositories, selectedLabels }: GithubLab
   )
 }
 
-function AuthorAvatar({ item }: { item: SyncedGithubWorkItem }) {
+type AuthorAvatarProps = { item: SyncedGithubWorkItem }
+
+function AuthorAvatar(props: AuthorAvatarProps) {
+  const { item } = props
   const initials = item.author?.slice(0, 2).toUpperCase() ?? '?'
 
   return (

@@ -3,22 +3,21 @@ import type { ColumnDef } from '@tanstack/react-table'
 import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react'
 
 import { IconExternalLink, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query'
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useAppAuth } from '../hooks/useAppAuth'
 import { useClockifyTimerProject } from '../hooks/useClockifyTimerProject'
+import { useDashboardTimers } from '../hooks/useDashboardTimers'
 import { useDexieQuery } from '../hooks/useDexieQuery'
 import { queryKeys } from '../lib/query-client'
-import { clockify } from '../services/clockify/client'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { cacheClockifyEntryResult } from '../services/clockify/sync'
-import { getRunningClockifyTimeEntries, MissingClockifyProjectError } from '../services/clockify/time-entries'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
+import { MissingClockifyProjectError } from '../services/clockify/time-entries'
 import { db } from '../services/db'
 import { fetchClosedLinearTicketsPage, useLinearSync } from '../services/linear/sync'
-import { queryLinearSummaries, queryLinearTickets } from '../services/linear/ticket-queries'
+import { queryLinearDisplaySummaries, queryLinearTickets } from '../services/linear/ticket-queries'
 import {
   getLinearTicketSortOrderLabel,
   type LinearTicketSortOrderOption,
@@ -27,14 +26,16 @@ import {
 import { toLinearTicket } from '../services/linear/tickets'
 import { createClockifyTimeEntryForTicket, stopClockifyTimerForEntry } from '../services/linear/timers'
 import { useStorage } from '../services/storage/useStorage'
+import { invalidateTracking } from '../services/tracking/coordinator'
 import { getContrastingColor } from '../utils/colors'
 import { getErrorMessage } from '../utils/errors'
+import { hasActiveTimer, type LiveTimer } from '../utils/live-timers'
 import { appToast } from './AppToaster'
 import { ClockifyEntryTimeDialog } from './ClockifyEntryTimeDialog'
 import { LinearIcon } from './icons/LinearIcon'
-import { LastTrackedCell, TotalTrackedAmountCell, TotalTrackedCell } from './TrackingSummaryCells'
+import { trackingSummaryColumns, type TrackingTableMeta } from './TrackingSummaryCells'
 
-type TicketTableMeta = {
+type TicketTableMeta = TrackingTableMeta & {
   activeLinearIssueId: string | undefined
   onAddTime: (ticket: LinearTicket) => void
   onStartTracking: (ticket: LinearTicket) => void
@@ -83,29 +84,7 @@ const ticketColumns: Array<ColumnDef<LinearTicket>> = [
       </span>
     ),
   },
-  {
-    accessorKey: 'lastTrackedAt',
-    header: 'Tracked',
-    cell: info => <LastTrackedCell lastTrackedAt={info.getValue<string | null>()} />,
-  },
-  {
-    accessorKey: 'totalTrackedSeconds',
-    header: 'Total',
-    cell: info => <TotalTrackedCell totalTrackedSeconds={info.getValue<number | null>()} />,
-  },
-  {
-    accessorKey: 'totalTrackedAmount',
-    header: 'Value',
-    cell: info => {
-      const ticket = info.row.original
-      return (
-        <TotalTrackedAmountCell
-          totalTrackedAmount={info.getValue<number | null>()}
-          totalTrackedAmountCurrency={ticket.totalTrackedAmountCurrency}
-        />
-      )
-    },
-  },
+  ...trackingSummaryColumns<LinearTicket>(),
   {
     id: 'externalLink',
     header: () => <span className="sr-only">Open</span>,
@@ -142,7 +121,6 @@ export function LinearWidget() {
 }
 
 function LinearWidgetContent() {
-  const queryClient = useQueryClient()
   const [manualTicket, setManualTicket] = useState<LinearTicket | null>(null)
   const [clockifyBillable] = useStorage('clockifyBillable')
   const clockifyTimerProject = useClockifyTimerProject()
@@ -163,66 +141,35 @@ function LinearWidgetContent() {
       setClosedPagination({ key: closedPaginationKey, pageIndex: 0 })
     }
   }, [closedPagination.key, closedPaginationKey])
-  const clockifyUserQuery = useQuery({
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    staleTime: 5 * 60_000,
-  })
-  const clockifyWorkspacesQuery = useQuery({
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    staleTime: 5 * 60_000,
-  })
-  const selectedClockifyWorkspace = useMemo(() => {
-    const user = clockifyUserQuery.data
-    const workspaces = clockifyWorkspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [clockifyUserQuery.data, clockifyWorkspacesQuery.data])
-  const runningEntryQuery = useQuery({
-    enabled: Boolean(clockifyUserQuery.data?.id && selectedClockifyWorkspace?.id),
-    queryKey: queryKeys.clockify.runningEntry({
-      params: { userId: clockifyUserQuery.data?.id, workspaceId: selectedClockifyWorkspace?.id },
-    }),
-    queryFn: () => getRunningClockifyTimeEntries(clockifyUserQuery.data!.id!, selectedClockifyWorkspace!.id!),
-    refetchInterval: 15 * 60_000,
-    staleTime: 60_000,
-  })
-  const runningEntry = useMemo(() => {
-    const runningEntries = runningEntryQuery.data ?? []
-    return runningEntries.find(entry => entry.userId === clockifyUserQuery.data?.id) ?? runningEntries[0] ?? null
-  }, [clockifyUserQuery.data?.id, runningEntryQuery.data])
+  const { userId, workspaceId, runningEntry, timers: dashboardTimers } = useDashboardTimers()
   const readTickets = useCallback(
     (signal: AbortSignal) => {
-      if (!linearViewerId) return Promise.resolve({ rows: emptyLinearTickets, activeId: undefined })
-      const userId = clockifyUserQuery.data?.id
-      const workspaceId = selectedClockifyWorkspace?.id
+      if (!linearViewerId)
+        return Promise.resolve({
+          rows: emptyLinearTickets,
+          activeId: undefined,
+          entryId: undefined,
+          timers: new Map<string, LiveTimer[]>(),
+        })
       return queryLinearTickets(db, {
         viewerId: linearViewerId,
         clockifyScope: userId && workspaceId ? { userId, workspaceId } : null,
-        runningEntries: runningEntry ? [runningEntry] : [],
+        timers: dashboardTimers,
         sortOrder: linearTicketSortOrder,
         now: new Date(),
         signal,
       })
     },
-    [linearViewerId, clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id, runningEntry, linearTicketSortOrder],
+    [linearViewerId, userId, workspaceId, dashboardTimers, linearTicketSortOrder],
   )
-  const result = useDexieQuery(
-    readTickets,
-    JSON.stringify([linearViewerId, clockifyUserQuery.data?.id, selectedClockifyWorkspace?.id]),
-  )
+  const result = useDexieQuery(readTickets, JSON.stringify([linearViewerId, userId, workspaceId]))
   const closedTicketsQuery = useInfiniteQuery({
     enabled: showClosedLinearTickets && Boolean(linearViewerId),
     initialPageParam: null as string | null,
     queryKey: queryKeys.linear.closedTickets({ params: { viewerId: linearViewerId ?? '' } }),
-    queryFn: ({ pageParam }) =>
+    queryFn: context =>
       fetchClosedLinearTicketsPage({
-        after: pageParam,
+        after: context.pageParam,
         viewerId: linearViewerId!,
       }),
     getNextPageParam: lastPage => (lastPage.pageInfo.hasNextPage ? lastPage.pageInfo.endCursor : undefined),
@@ -240,49 +187,33 @@ function LinearWidgetContent() {
   const hasNextClosedPage = safeClosedPageIndex + 1 < loadedClosedPageCount || Boolean(closedTicketsQuery.hasNextPage)
   const readClosedSummaries = useCallback(
     (signal: AbortSignal) => {
-      const userId = clockifyUserQuery.data?.id
-      const workspaceId = selectedClockifyWorkspace?.id
       if (!showClosedLinearTickets || !linearViewerId || !userId || !workspaceId || !closedPageTickets.length) {
         return Promise.resolve(undefined)
       }
-      return queryLinearSummaries(
-        db,
-        linearViewerId,
-        { userId, workspaceId },
-        closedPageTickets,
-        runningEntry ? [runningEntry] : [],
-        new Date(),
-        Infinity,
+      return queryLinearDisplaySummaries(db, closedPageTickets, {
+        viewerId: linearViewerId,
+        clockifyScope: { userId, workspaceId },
+        timers: dashboardTimers,
+        now: new Date(),
         signal,
-      )
+      })
     },
-    [
-      showClosedLinearTickets,
-      linearViewerId,
-      clockifyUserQuery.data?.id,
-      selectedClockifyWorkspace?.id,
-      closedPageTickets,
-      runningEntry,
-    ],
+    [showClosedLinearTickets, linearViewerId, userId, workspaceId, closedPageTickets, dashboardTimers],
   )
   const closedSummariesResult = useDexieQuery(
     readClosedSummaries,
-    JSON.stringify([
-      showClosedLinearTickets,
-      linearViewerId,
-      clockifyUserQuery.data?.id,
-      selectedClockifyWorkspace?.id,
-      safeClosedPageIndex,
-    ]),
+    JSON.stringify([showClosedLinearTickets, linearViewerId, userId, workspaceId, safeClosedPageIndex]),
   )
   const closedTickets = useMemo(() => {
-    const summaries = closedSummariesResult.data
+    const summaries = closedSummariesResult.data?.summaries
     if (!summaries) return closedPageTickets
     return closedPageTickets.map(ticket => (summaries[ticket.id] ? { ...ticket, ...summaries[ticket.id] } : ticket))
   }, [closedPageTickets, closedSummariesResult.data])
   const tickets = showClosedLinearTickets ? closedTickets : (result.data?.rows ?? emptyLinearTickets)
   const runningEntryId = runningEntry?.id ?? null
-  const activeLinearIssueId = showClosedLinearTickets ? undefined : result.data?.activeId
+  const displayed = showClosedLinearTickets ? closedSummariesResult.data : result.data
+  const activeLinearIssueId = displayed?.entryId === runningEntry?.id ? displayed?.activeId : undefined
+  const timers = displayed?.timers ?? new Map<string, LiveTimer[]>()
   const fetchAndAdvanceClosedPage = async (nextIndex: number) => {
     if (closedTicketsQuery.isFetchingNextPage || !closedTicketsQuery.hasNextPage) return
     const requestKey = closedPaginationKey
@@ -301,20 +232,15 @@ function LinearWidgetContent() {
     await fetchAndAdvanceClosedPage(nextIndex)
   }
   const startTrackingMutation = useMutation({
-    mutationFn: async (ticket: LinearTicket) => {
+    onMutate: ticket => {
       clockifyTimerLog('start mutation requested', {
         projectSource: clockifyTimerProject ? 'override-or-default' : 'missing',
         ticketIdentifier: ticket.identifier,
       })
-
-      if (!clockifyTimerProject) {
-        clockifyTimerLog('start mutation missing project', {
-          ticketIdentifier: ticket.identifier,
-        })
-        throw new MissingClockifyProjectError()
-      }
-
-      const entry = await createClockifyTimeEntryForTicket({
+    },
+    mutationFn: (ticket: LinearTicket) => {
+      if (!clockifyTimerProject) throw new MissingClockifyProjectError()
+      return createClockifyTimeEntryForTicket({
         billable: clockifyBillable,
         descriptionTemplate: clockifyDescriptionTemplate,
         descriptionTemplateFallback: clockifyDescriptionTemplateFallback,
@@ -322,8 +248,6 @@ function LinearWidgetContent() {
         workspaceId: clockifyTimerProject.workspaceId,
         projectId: clockifyTimerProject.projectId,
       })
-
-      return { entry, ticket }
     },
     onError: error => {
       if (error instanceof MissingClockifyProjectError) {
@@ -343,7 +267,7 @@ function LinearWidgetContent() {
         description: getErrorMessage(error),
       })
     },
-    onSuccess: ({ entry, ticket }) => {
+    onSuccess: (entry, ticket) => {
       if (!entry.id) {
         clockifyTimerLog('start mutation returned entry without id', {
           ticketIdentifier: ticket.identifier,
@@ -354,26 +278,21 @@ function LinearWidgetContent() {
         ticketIdentifier: ticket.identifier,
       })
       appToast.success(`Started timer for ${ticket.identifier}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const stopTrackingMutation = useMutation({
-    onMutate: () => clockifyEntryCache.getLifecycle(),
-    mutationFn: async (ticket: LinearTicket) => {
+    onMutate: ticket => {
       clockifyTimerLog('stop mutation requested', {
         clockifyEntryId: runningEntry?.id,
         ticketIdentifier: ticket.identifier,
       })
-
-      if (!runningEntry) {
-        throw new MissingRunningClockifyEntryError()
-      }
-
+      return clockifyEntryCache.getLifecycle()
+    },
+    mutationFn: async (ticket: LinearTicket) => {
+      if (!runningEntry) throw new MissingRunningClockifyEntryError()
       const entry = await stopClockifyTimerForEntry({ entry: runningEntry, ticket })
-
-      return { entry, original: runningEntry, ticket }
+      return { entry, original: runningEntry }
     },
     onError: error => {
       if (error instanceof MissingRunningClockifyEntryError) {
@@ -391,7 +310,8 @@ function LinearWidgetContent() {
         description: getErrorMessage(error),
       })
     },
-    onSuccess: async ({ entry, original, ticket }, _variables, lifecycle) => {
+    onSuccess: async (result, ticket, lifecycle) => {
+      const { entry, original } = result
       clockifyTimerLog('stop mutation succeeded', {
         ticketIdentifier: ticket.identifier,
       })
@@ -407,9 +327,7 @@ function LinearWidgetContent() {
       }
 
       appToast.success(`Stopped timer for ${ticket.identifier}`)
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
+      invalidateTracking()
     },
   })
   const pendingTicketId = startTrackingMutation.isPending ? startTrackingMutation.variables?.id : null
@@ -437,17 +355,19 @@ function LinearWidgetContent() {
     () =>
       ({
         activeLinearIssueId,
+        timers,
         onAddTime: setManualTicket,
         onStartTracking: handleStartTracking,
         onStopTracking: handleStopTracking,
         pendingTicketId,
         stoppingTicketId,
       }) satisfies TicketTableMeta,
-    [activeLinearIssueId, handleStartTracking, handleStopTracking, pendingTicketId, stoppingTicketId],
+    [activeLinearIssueId, timers, handleStartTracking, handleStopTracking, pendingTicketId, stoppingTicketId],
   )
   const table = useReactTable({
     columns: showClosedLinearTickets ? closedTicketColumns : ticketColumns,
     data: tickets,
+    getRowId: item => item.id,
     getCoreRowModel: ticketTableCoreRowModel,
     meta: tableMeta,
   })
@@ -459,12 +379,12 @@ function LinearWidgetContent() {
           <div className="flex min-w-0 items-center gap-4">
             <LinearIcon className="text-primary size-6" />
             <div className="min-w-0">
-              <h2 className="text-base leading-6 font-semibold">Linear</h2>
+              <h2 className="card-title text-base leading-6">Linear</h2>
               <p className="text-base-content/60 truncate text-sm">Linear issues assigned to you</p>
             </div>
           </div>
 
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-4">
+          <div className="card-actions min-w-0 items-center justify-end gap-4">
             <label className="flex h-8 cursor-pointer items-center gap-2 text-xs" title="Show Closed Linear tickets">
               <input
                 aria-label="Show Closed Linear tickets"
@@ -507,7 +427,7 @@ function LinearWidgetContent() {
               <col className="w-32" />
               <col className="w-full" />
               <col className="w-28" />
-              <col className="w-20" />
+              <col className="w-24" />
               <col className="w-24" />
               <col className="w-12" />
             </colgroup>
@@ -524,7 +444,9 @@ function LinearWidgetContent() {
             </thead>
             <tbody>
               {table.getRowModel().rows.map(row => (
-                <tr key={row.id} className={getTicketTableRowClassName(row.original.id === activeLinearIssueId)}>
+                <tr
+                  key={row.id}
+                  className={hasActiveTimer(timers.get(row.original.id)) ? 'tracking-active-row' : undefined}>
                   {row.getVisibleCells().map(cell =>
                     cell.column.id === 'identifier' ? (
                       <th key={cell.id} className={getTicketTableCellClassName(cell.column.id)} scope="row">
@@ -679,15 +601,7 @@ function getTicketTableMeta(meta: unknown) {
   return meta as TicketTableMeta
 }
 
-function StartTrackingButton({
-  active,
-  onAddTime,
-  onStartTracking,
-  onStopTracking,
-  pending,
-  stopping,
-  ticket,
-}: {
+type StartTrackingButtonProps = {
   active: boolean
   onAddTime: (ticket: LinearTicket) => void
   onStartTracking: (ticket: LinearTicket) => void
@@ -695,7 +609,10 @@ function StartTrackingButton({
   pending: boolean
   stopping: boolean
   ticket: LinearTicket
-}) {
+}
+
+function StartTrackingButton(props: StartTrackingButtonProps) {
+  const { active, onAddTime, onStartTracking, onStopTracking, pending, stopping, ticket } = props
   const pressButton = active ? onStopTracking : onStartTracking
   const handleMouseDown = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.button !== 0 || event.ctrlKey) {
@@ -763,7 +680,10 @@ function StartTrackingButton({
   )
 }
 
-function StatusCell({ status }: { status: LinearTicketStatus }) {
+type StatusCellProps = { status: LinearTicketStatus }
+
+function StatusCell(props: StatusCellProps) {
+  const { status } = props
   const textColor = getContrastingColor(status.color)
 
   return (
@@ -798,10 +718,6 @@ function getTicketTableCellClassName(columnId: string) {
     default:
       return undefined
   }
-}
-
-function getTicketTableRowClassName(active: boolean) {
-  return active ? 'tracking-active-row' : undefined
 }
 
 class MissingRunningClockifyEntryError extends Error {
