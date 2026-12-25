@@ -119,3 +119,43 @@
     background-color: color-mix(in oklab, var(--color-accent) 20%, transparent);
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .money-digit {
+    position: relative;
+    overflow: hidden;
+    visibility: hidden;
+  }
+
+  .money-digit::before {
+    content: attr(data-digits);
+    position: absolute;
+    top: 0;
+    left: 0;
+    visibility: visible;
+    white-space: pre;
+    animation: money-roll 200ms ease-out both;
+  }
+
+  .money-decrease::before {
+    animation-direction: reverse;
+    animation-timing-function: ease-in;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tracking-active-row > :is(td, th),
+  .tracking-active-surface {
+    animation: none;
+    background-color: color-mix(in oklab, var(--color-accent) 35%, transparent);
+  }
+}
+
+@keyframes money-roll {
+  from {
+    transform: translateY(calc(1lh - 100%));
+  }
+  to {
+    transform: translateY(0);
+  }
+}

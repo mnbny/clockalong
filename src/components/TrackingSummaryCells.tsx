@@ -1,58 +1,83 @@
+import type { LiveTimer } from '../utils/live-timers'
+import type { ColumnDef } from '@tanstack/react-table'
+
 import { formatCurrency } from '@automattic/format-currency'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
-import humanizeDuration from 'humanize-duration'
+
+import { RunningAmount } from './RollingAmount'
+import { formatShortDuration, RunningTimerElapsed } from './RunningTimerElapsed'
 
 dayjs.extend(relativeTime)
 
-const formatTrackedDuration = humanizeDuration.humanizer({
-  delimiter: ' ',
-  language: 'shortEn',
-  languages: {
-    shortEn: {
-      h: () => 'h',
-      m: () => 'm',
-      s: () => 's',
-    },
-  },
-  largest: 3,
-  round: true,
-  spacer: '',
-  units: ['h', 'm', 's'],
-})
-
-export function LastTrackedCell({ lastTrackedAt }: { lastTrackedAt: string | null }) {
-  if (!lastTrackedAt) {
-    return <TrackingPlaceholder />
-  }
-
-  return <span className="font-medium whitespace-nowrap">{dayjs(lastTrackedAt).fromNow()}</span>
-}
-
-export function TotalTrackedCell({ totalTrackedSeconds }: { totalTrackedSeconds: number | null }) {
-  if (totalTrackedSeconds === null) {
-    return <TrackingPlaceholder />
-  }
-
-  return <span className="font-medium whitespace-nowrap">{formatTrackedDuration(totalTrackedSeconds * 1000)}</span>
-}
-
-export function TotalTrackedAmountCell({
-  totalTrackedAmount,
-  totalTrackedAmountCurrency,
-}: {
+type TrackedWorkItem = {
+  id: string
+  lastTrackedAt: string | null
+  totalTrackedSeconds: number | null
   totalTrackedAmount: number | null
   totalTrackedAmountCurrency: string | null
-}) {
-  if (totalTrackedAmount === null || !totalTrackedAmountCurrency) {
-    return <TrackingPlaceholder />
-  }
+}
 
-  return (
-    <span className="font-medium whitespace-nowrap">
-      {formatCurrency(totalTrackedAmount, totalTrackedAmountCurrency)}
-    </span>
-  )
+export type TrackingTableMeta = { timers: Map<string, LiveTimer[]> }
+
+export function trackingSummaryColumns<T extends TrackedWorkItem>(): ColumnDef<T>[] {
+  return [
+    {
+      accessorKey: 'lastTrackedAt',
+      header: 'Tracked',
+      cell: context => {
+        const { row, table } = context
+        const { lastTrackedAt, id } = row.original
+        const timers = (table.options.meta as TrackingTableMeta).timers.get(id)
+        const latest = timers?.reduce(
+          (time, timer) => Math.max(time, timer.end ?? timer.start),
+          lastTrackedAt ? Date.parse(lastTrackedAt) : 0,
+        )
+        if (!latest && !lastTrackedAt) return <TrackingPlaceholder />
+        return <span className="font-medium whitespace-nowrap">{dayjs(latest || lastTrackedAt).fromNow()}</span>
+      },
+    },
+    {
+      accessorKey: 'totalTrackedSeconds',
+      header: 'Total',
+      cell: context => {
+        const { row, table } = context
+        const { totalTrackedSeconds, id } = row.original
+        const timers = (table.options.meta as TrackingTableMeta).timers.get(id)
+        if (!timers && totalTrackedSeconds === null) return <TrackingPlaceholder />
+        const completedMs = (totalTrackedSeconds ?? 0) * 1000
+        return (
+          <span className="font-medium whitespace-nowrap tabular-nums">
+            {timers ? (
+              <RunningTimerElapsed timers={timers} completedMs={completedMs} />
+            ) : (
+              formatShortDuration(completedMs)
+            )}
+          </span>
+        )
+      },
+    },
+    {
+      accessorKey: 'totalTrackedAmount',
+      header: 'Value',
+      cell: context => {
+        const { row, table } = context
+        const { totalTrackedAmount, totalTrackedAmountCurrency, id } = row.original
+        const timers = (table.options.meta as TrackingTableMeta).timers.get(id)
+        const currency = totalTrackedAmountCurrency ?? timers?.find(timer => timer.rate)?.rate?.currency
+        if (!currency) return <TrackingPlaceholder />
+        return (
+          <span className="font-medium whitespace-nowrap tabular-nums">
+            {timers ? (
+              <RunningAmount amount={totalTrackedAmount ?? 0} currency={currency} timers={timers} />
+            ) : (
+              formatCurrency(totalTrackedAmount ?? 0, currency)
+            )}
+          </span>
+        )
+      },
+    },
+  ]
 }
 
 function TrackingPlaceholder() {
