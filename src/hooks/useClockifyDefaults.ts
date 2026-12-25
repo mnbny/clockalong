@@ -3,7 +3,7 @@ import { useEffect, useMemo } from 'react'
 
 import { queryKeys } from '../lib/query-client'
 import { clockify } from '../services/clockify/client'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
+import { useClockifySync } from '../services/clockify/sync'
 import { useStorage } from '../services/storage/useStorage'
 import { useAppAuth } from './useAppAuth'
 import { useAppInit } from './useAppInit'
@@ -15,49 +15,8 @@ export function useClockifyDefaults() {
   const enabled =
     !appInitializationState.value.appInitializing && !authState.loading && authState.value.clockifyAuthenticated
 
-  const userQuery = useQuery({
-    enabled,
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    retry: 1,
-    staleTime: 5 * 60_000,
-  })
-  const workspacesQuery = useQuery({
-    enabled,
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    retry: 1,
-    staleTime: 5 * 60_000,
-  })
-  const selectedWorkspace = useMemo(() => {
-    const user = userQuery.data
-    const workspaces = workspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [userQuery.data, workspacesQuery.data])
-  const projectsQuery = useQuery({
-    enabled: enabled && Boolean(selectedWorkspace?.id),
-    queryKey: queryKeys.clockify.projects({
-      params: { workspaceId: selectedWorkspace?.id },
-    }),
-    queryFn: () =>
-      clockify.getProjects({
-        params: { workspaceId: selectedWorkspace!.id! },
-        queries: {
-          archived: false,
-          page: 1,
-          'page-size': 100,
-          'sort-column': 'NAME',
-          'sort-order': 'ASCENDING',
-        },
-      }),
-    retry: 1,
-    staleTime: 5 * 60_000,
-  })
+  const { selectedWorkspace } = useClockifySync()
+  const projectsQuery = useClockifyProjects(enabled ? selectedWorkspace?.id : undefined)
   const firstProject = useMemo(() => {
     if (!selectedWorkspace?.id) {
       return null
@@ -86,4 +45,26 @@ export function useClockifyDefaults() {
       console.warn('[clockify api] Could not initialize default Clockify project:', error)
     })
   }, [clockifyDefaultProject, enabled, firstProject, setClockifyDefaultProject])
+}
+
+export function useClockifyProjects(workspaceId?: string) {
+  return useQuery({
+    enabled: Boolean(workspaceId),
+    queryKey: queryKeys.clockify.projects({
+      params: { workspaceId },
+    }),
+    queryFn: () =>
+      clockify.getProjects({
+        params: { workspaceId: workspaceId! },
+        queries: {
+          archived: false,
+          page: 1,
+          'page-size': 100,
+          'sort-column': 'NAME',
+          'sort-order': 'ASCENDING',
+        },
+      }),
+    retry: 1,
+    staleTime: 5 * 60_000,
+  })
 }

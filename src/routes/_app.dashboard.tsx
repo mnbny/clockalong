@@ -4,6 +4,7 @@ import { ClockifyWidget } from '../components/ClockifyWidget'
 import { GitHubWidget } from '../components/GitHubWidget'
 import { LinearWidget } from '../components/LinearWidget'
 import { QuickTimersWidget } from '../components/QuickTimersWidget'
+import { DashboardTimersProvider } from '../hooks/useDashboardTimers'
 
 export const Route = createFileRoute('/_app/dashboard')({
   component: DashboardScreen,
@@ -12,10 +13,12 @@ export const Route = createFileRoute('/_app/dashboard')({
 function DashboardScreen() {
   return (
     <section className="mx-auto grid w-full max-w-6xl gap-4">
-      <ClockifyWidget />
-      <QuickTimersWidget />
-      <GitHubWidget />
-      <LinearWidget />
+      <DashboardTimersProvider>
+        <ClockifyWidget />
+        <QuickTimersWidget />
+        <GitHubWidget />
+        <LinearWidget />
+      </DashboardTimersProvider>
     </section>
   )
 }

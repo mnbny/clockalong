@@ -2,7 +2,7 @@ import type { TimeEntryWithRatesDtoV1 } from '../services/clockify/generated/clo
 import type { SyncedClockifyTimeEntry } from '../services/clockify/sync'
 import type { MenuItemOptions, PredefinedMenuItemOptions } from '@tauri-apps/api/menu'
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { isTauri } from '@tauri-apps/api/core'
 import { Image } from '@tauri-apps/api/image'
@@ -10,25 +10,23 @@ import { Menu } from '@tauri-apps/api/menu'
 import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import menuBarIconUrl from '../../src-tauri/icons/menu_icon_64x64.png?url'
 import { appToast } from '../components/AppToaster'
-import { queryKeys } from '../lib/query-client'
-import { clockify } from '../services/clockify/client'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { recentClockifyEntries } from '../services/clockify/entry-queries'
-import { cacheClockifyEntryResult } from '../services/clockify/sync'
+import { cacheClockifyEntryResult, useClockifySync } from '../services/clockify/sync'
 import {
   createClockifyTimeEntryFromEntry,
   getClockifyTimeEntryTitle,
-  getRunningClockifyTimeEntries,
   stopClockifyTimeEntry,
 } from '../services/clockify/time-entries'
-import { selectClockifyWorkspace } from '../services/clockify/workspaces'
 import { db } from '../services/db'
 import { useStorage } from '../services/storage/useStorage'
+import { invalidateTracking } from '../services/tracking/coordinator'
 import { getErrorMessage } from '../utils/errors'
+import { formatTimerClock } from '../utils/live-timers'
 import { useAppAuth } from './useAppAuth'
 import { useAppInit } from './useAppInit'
 import { useClockifyTimerProject } from './useClockifyTimerProject'
@@ -45,7 +43,6 @@ export function useMenuBar() {
   const appInitializationState = useAppInit()
   const authState = useAppAuth()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const [, setQuickTimersActiveEntry] = useStorage('quickTimersActiveEntry')
   const [menuBarVisible] = useStorage('menuBarVisible')
   const clockifyTimerProject = useClockifyTimerProject()
@@ -53,43 +50,13 @@ export function useMenuBar() {
   const trayTitleUpdates = useRef(Promise.resolve())
   const clockifyEnabled =
     !appInitializationState.value.appInitializing && !authState.loading && authState.value.clockifyAuthenticated
-  const userQuery = useQuery({
-    enabled: clockifyEnabled,
-    queryKey: queryKeys.clockify.loggedUser,
-    queryFn: () => clockify.getLoggedUser(),
-    staleTime: 5 * 60_000,
-  })
-  const workspacesQuery = useQuery({
-    enabled: clockifyEnabled,
-    queryKey: queryKeys.clockify.workspaces,
-    queryFn: () => clockify.getWorkspacesOfUser(),
-    staleTime: 5 * 60_000,
-  })
-  const selectedWorkspace = useMemo(() => {
-    const user = userQuery.data
-    const workspaces = workspacesQuery.data
-
-    if (!user || !workspaces?.length) {
-      return null
-    }
-
-    return selectClockifyWorkspace(user, workspaces)
-  }, [userQuery.data, workspacesQuery.data])
+  const {
+    queries: { userQuery },
+    selectedWorkspace,
+    runningEntry,
+  } = useClockifySync()
   const userId = userQuery.data?.id
   const workspaceId = selectedWorkspace?.id
-  const runningEntryQuery = useQuery({
-    enabled: Boolean(clockifyEnabled && userId && workspaceId),
-    queryKey: queryKeys.clockify.runningEntry({
-      params: { userId, workspaceId },
-    }),
-    queryFn: () => getRunningClockifyTimeEntries(userId!, workspaceId!),
-    refetchInterval: 15 * 60_000,
-    staleTime: 60_000,
-  })
-  const runningEntry = useMemo(() => {
-    const entries = runningEntryQuery.data ?? []
-    return entries.find(entry => entry.userId === userId) ?? entries[0] ?? null
-  }, [runningEntryQuery.data, userId])
   const recentScope = JSON.stringify([clockifyEnabled, userId, workspaceId])
   const recent = useLiveQuery(async () => {
     try {
@@ -116,13 +83,6 @@ export function useMenuBar() {
     },
     [navigate],
   )
-  const invalidateClockifyTimerData = useCallback(() => {
-    return Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() }),
-    ])
-  }, [queryClient])
   const setMenuBarTitle = useCallback((nextTray: TrayIcon, title: string) => {
     const update = trayTitleUpdates.current.then(
       () => nextTray.setTitle(title),
@@ -147,15 +107,11 @@ export function useMenuBar() {
         console.warn('[menu bar] Could not cache stopped entry:', error)
         appToast.warning('Timer stopped, but the local cache could not be updated.')
       }
-      queryClient.setQueryData<TimeEntryWithRatesDtoV1[]>(
-        queryKeys.clockify.runningEntry({ params: { userId, workspaceId } }),
-        [],
-      )
       if (tray) {
         setMenuBarTitle(tray, '')
       }
       void setQuickTimersActiveEntry(current => (current?.entryId === original.id ? null : current))
-      void invalidateClockifyTimerData()
+      invalidateTracking()
     },
   })
   const { mutate: resumeEntry } = useMutation({
@@ -165,7 +121,7 @@ export function useMenuBar() {
       appToast.error('Could not start Clockify timer', { description: getErrorMessage(error) })
     },
     onSuccess: () => {
-      void invalidateClockifyTimerData()
+      invalidateTracking()
     },
   })
   const stopTimer = useCallback(() => {
@@ -219,7 +175,7 @@ export function useMenuBar() {
     }
 
     const updateTimerTitle = () => {
-      setMenuBarTitle(tray, formatMenuBarTimer(runningEntry?.timeInterval?.start, Date.now()))
+      setMenuBarTitle(tray, formatTimerClock(runningEntry?.timeInterval?.start, Date.now()))
     }
 
     updateTimerTitle()
@@ -291,21 +247,17 @@ async function loadMenuBarIcon() {
   return Image.fromBytes(await response.arrayBuffer())
 }
 
-function createMenu({
-  onDashboard,
-  onResume,
-  onSettings,
-  onStop,
-  recentEntries,
-  runningEntry,
-}: {
+type MenuOptions = {
   onDashboard: () => void
   onResume: (entry: TimeEntryWithRatesDtoV1) => void
   onSettings: () => void
   onStop: () => void
   recentEntries: SyncedClockifyTimeEntry[]
   runningEntry: TimeEntryWithRatesDtoV1 | null
-}) {
+}
+
+function createMenu(props: MenuOptions) {
+  const { onDashboard, onResume, onSettings, onStop, recentEntries, runningEntry } = props
   const recentEntryItems: NativeMenuItem[] = recentEntries.length
     ? recentEntries.map(syncedEntry => ({
         id: `recent-entry-${syncedEntry.id}`,
@@ -349,25 +301,6 @@ function createMenu({
   ]
 
   return Menu.new({ items })
-}
-
-function formatMenuBarTimer(start: string | undefined, now: number) {
-  if (!start) {
-    return ''
-  }
-
-  const startTime = new Date(start).getTime()
-
-  if (Number.isNaN(startTime)) {
-    return ''
-  }
-
-  const totalSeconds = Math.max(0, Math.floor((now - startTime) / 1_000))
-  const hours = Math.floor(totalSeconds / 3_600)
-  const minutes = Math.floor((totalSeconds % 3_600) / 60)
-  const seconds = totalSeconds % 60
-
-  return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
 function truncateMenuText(value: string, maxLength = 72) {
