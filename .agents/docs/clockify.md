@@ -12,7 +12,7 @@ Timer occupancy checks and writes use the timer's destination workspace, which c
 
 Provider services create both running and completed entries. Completed intervals require valid dates and cannot end before they start. Manual additions require a positive duration. Completed entries do not replace a running timer, and overlaps are allowed.
 
-Clockalong owns unsaved internal timer intervals. Clockify owns the completed entries created when those timers stop. Unsaved internal time is outside work-item totals, Clockify reports, and monetary totals.
+Clockalong owns unsaved internal timer intervals. The dashboard includes these intervals in live estimates. Clockify reports and MCP work totals exclude unsaved internal time. After a successful save, Clockify owns the completed entry.
 
 When the app resumes an entry, it preserves that entry's trackable fields in a new entry. Editing, deletion, overlap repair, and entry collapse change Clockify-owned records. Clockalong does not create a separate authoritative time ledger.
 
@@ -30,7 +30,11 @@ The background interval is a performance setting. Manual interval mode still per
 
 Overlap repair and entry collapse use cached entries without fetching originals first. After writes, each action refreshes its affected date range and summary reports. These actions leave cache updates to sync.
 
-Today, week, and month totals come from Clockify summary reports. Work-item totals instead combine retained matching entries with the current running response. These totals can cover different periods.
+Clockify summary reports supply the totals for Today, Week, and Month. Work-item totals include all completed entries that the cache retains for that item.
+
+The dashboard counts each active timer for the same user and workspace once. This includes the Clockify timer and all active internal timers. Each period includes only the time since that period began.
+
+Before a report refresh, Clockalong checks the running timer for external stops and switches. A stop freezes the estimate. A work item uses the saved entry as soon as it appears in the cache. Each period replaces the estimate when its own report refreshes after the save. Estimated end times never enter Clockify history.
 
 ## Source matching
 
@@ -38,8 +42,10 @@ Linear and GitHub templates include a stable internal reference in the Clockify 
 
 Shared parsing and matching keep widgets and agent tools consistent. Entries without supported references remain unlinked. Matching uses the first known reference within the applicable source scope.
 
-Work-item summaries provide last tracked time, duration, and rate-derived value. Cached open entries do not accrue time unless they match the current running timer. Currency and hourly-rate availability govern monetary summaries.
+Work-item summaries provide last tracked time, duration, and rate-derived value. Cached open entries accrue time only when they match the current Clockify timer. Internal timers identify their source directly. A reference in the description can also link an internal timer to another source.
 
-Quick Timers use a local association only for the active preset. Clockify remains the owner of their historical entries.
+Work-item values include time with an hourly rate, even if the time is not billable. Period earnings include only billable time. If the entry has no rate, Clockalong estimates its value from an available project, member, or workspace rate. Only rates in the displayed currency contribute. An estimate is neither an invoice nor approval to bill.
+
+Quick Timers use local associations for active presets. Clockify owns their historical entries.
 
 Template variables and missing-value fallbacks belong to each work source. The shared entry path preserves these descriptions for both running and completed time.

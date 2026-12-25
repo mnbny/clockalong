@@ -18,7 +18,7 @@ The widget shows all saved open issues in one sorted list, without pagination.
 
 Show Closed replaces the list with the viewer's closed assigned issues. Closed issues load directly from Linear in pages, and the app does not save them. They appear in order of most recent update, and the sort selection does not apply. Closed issues are not billable, so closed rows show Clockify tracked time and value but offer no timer or completed-time controls.
 
-Relevance sorting puts the running issue first, then recently tracked issues, followed by other open work. Recent tracking uses Clockify activity within seven days.
+Relevance sorting puts the issue with the running Clockify timer first, then recently tracked issues, followed by other open work. Recent tracking uses Clockify activity within seven days.
 
 Other sorting choices use status, created date, updated date, or title. Workflow type and position preserve meaningful status ordering. Status badges use Linear's color with a contrasting foreground.
 

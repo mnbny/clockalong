@@ -4,17 +4,19 @@ The dashboard helps users find work, control Clockify timers, and review complet
 
 ## Timer workflow
 
-Users start timers from Linear issues, GitHub work items, or Quick Timer presets. The running item has an active treatment and a stop control. The Clockify widget provides a general stop control.
+Users start timers from Linear issues, GitHub pull requests, or Quick Timer presets. While a timer runs in the dashboard workspace, its row or preset pulses. Users can stop the Clockify timer from the main stopwatch or the matching open work item. Each internal timer has its own stop control below the stopwatch.
 
 New source entries use the dashboard project override when present, otherwise the default project, plus the saved billable preference. Resuming an existing entry creates a new running entry from its trackable fields.
 
-The Clockify widget shows the running timer and summary time and value for today, this week, and this month. Its entry table offers the same calendar periods, using the Clockify profile timezone and week-start setting. Without those settings, it uses the device timezone and Monday as the week start. Tracked value comes from Clockify rates; it is not an invoice or billing approval.
+The Clockify widget shows time and estimated earnings for Today, Week, and Month. Its entry table uses the same calendar periods. Clockalong uses the Clockify profile timezone and week start. If these settings are missing, it uses the device timezone and Monday.
+
+One clock updates elapsed time and estimated value every second for active rows and period totals. Each timer contributes separately, even when several timers track the same item. Only the digits that change in a monetary value roll. With reduced motion, active items stay highlighted and values update without animation.
 
 Entries appear newest first by start time. Today shows the full cached list. Week and Month use pagination. When the user changes periods or pages, the app uses the local cache and does not refresh Clockify. Cached entries can cover less history than the summary reports.
 
-Grouped shows the same entries as Month in one list without pagination. Each work item starts collapsed and shows its total duration and entry count. Users can expand each section independently. The most recent entry sets the section title.
+Grouped combines the Month entries and active internal timers in one list without pagination. Each work item starts collapsed and shows its total duration and entry count. Users can expand each section independently. The most recent entry sets the section title. Internal timers appear as read-only rows until saved.
 
-By default, Grouped lists work items with the most recent activity first. Users can sort work items by recency, entry count, or total duration in either direction. Duration includes elapsed time on the active timer. Entries within each section stay in order from newest to oldest.
+By default, Grouped lists work items with the most recent activity first. Users can sort work items by recency, entry count, or total duration in either direction. Duration includes elapsed time on each active timer. Entries within each section stay in order from newest to oldest.
 
 Each entry belongs to one group. Clockalong uses the first valid Linear or GitHub reference in the description. For entries without a reference, Clockalong matches the description within the same Clockify project and task. Grouping changes only the display and keeps the original entries intact.
 
@@ -32,7 +34,7 @@ Stopping an internal timer creates a completed Clockify entry from its saved int
 
 Confirmed stops and deletions remove the corresponding real timer references. Clockalong retires other references only when Clockify confirms that the entry ended or no longer exists. Absence from the running list does not retire a reference. A Clockify start without a confirmed entry expires after the running list settles. Retirement applies only to the requested account and workspace. A stop of a removed reference adds no time.
 
-The Clockify widget lists only internal timers below its main stopwatch. A stop hides its row while the frozen interval saves. Failed saves return as compact rows with retry and dismiss controls. Retries use the original interval; retrying an unconfirmed save can duplicate time. Confirmed dismissal discards the failed internal record without a Clockify request. Dismissal cannot interrupt a save or remove time already in Clockify.
+The Clockify widget lists only internal timers below its main stopwatch. During a save, the widget hides the timer row and keeps the frozen interval in the totals. If the save fails, the widget excludes the interval from totals and marks it Unsaved. Users can retry or dismiss it. A retry uses the original interval and can duplicate time if the previous save succeeded without confirmation. Dismissal discards only the failed internal record. It cannot interrupt a save or remove time from Clockify.
 
 One frontend coordinator owns timer state and orders Clockify timer operations across UI and MCP callers. Callers refresh display caches after a confirmed stop. A failed display refresh does not reopen a completed timer. Other app instances and external Clockify clients remain outside this coordination.
 

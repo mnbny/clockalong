@@ -16,8 +16,8 @@ Right-clicking opens completed-time entry with the same variables. Saving comple
 
 Presets and saved template values are application settings in the native Tauri store. SVG data does not consume browser localStorage capacity. Settings backup and import support presets and their form values.
 
-The dashboard's active association links one preset to one real Clockify entry. Preset highlighting requires that entry to match the current running response. Stopping or deleting the matching entry clears the association, as does a Clockify disconnect.
+The dashboard links one preset to the real Clockify timer. When the linked entry matches the current Clockify timer, the dashboard highlights the preset. If the user stops or deletes the entry or disconnects Clockify, the app clears the link.
 
-Internal MCP timers retain independent preset associations in their timer records. Several timers can share a preset. Internal starts and stops do not replace or clear the real timer association. MCP work discovery also recognizes presets with active internal timers.
+Each internal MCP timer keeps its own preset association. A preset stays highlighted while any linked timer runs in the dashboard workspace, even when Clockify is idle. Internal starts and stops leave the real timer association intact. MCP work discovery also recognizes presets with active internal timers.
 
 Saved form values and the active association serve different purposes. Neither is a history of time entries. Clockify owns that history, and the local Clockify cache supplies entry views.

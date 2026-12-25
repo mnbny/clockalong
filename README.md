@@ -62,7 +62,7 @@ Some work never gets a ticket or pull request. Quick Timers give you reusable lo
 
 Keep a live view of your Clockify activity and fix common month-end tracking headaches before you bill.
 
-- **Live summary:** Track your active stopwatch alongside Today, Week, and Month totals and rate-based estimated value.
+- **Live totals.** Active issues, pull requests, and Quick Timers pulse, even when several timers run at once. Time ticks up every second on active rows and in Today, Week, and Month. Estimated values roll as you work and adjust when Clockify saves your time.
 - **Grouped time.** See this month’s total time for each work item. Sort by recency, entry count, or duration in either direction. Expand an item to review its entries.
 - **Entry management:** Resume recent entries with their original details, edit times or duration, or delete mistakes from the dashboard.
 - **Overlap repair:** Move overlapping completed entries in the current month forward in one click while keeping every entry's duration intact.
