@@ -1,5 +1,6 @@
 import type { TimeEntryWithRatesDtoV1 } from '../../../src/services/clockify/generated/clockify'
 import type { SyncedClockifyTimeEntry } from '../../../src/services/clockify/sync'
+import type { TrackedTimer } from '../../../src/services/tracking/store'
 
 import { expect, test } from 'vitest'
 
@@ -10,6 +11,14 @@ import {
 import { getClockifyPeriodRange } from '../../../src/services/clockify/ranges'
 import { buildMcpSnapshot } from '../../../src/services/mcp/snapshot'
 import { groupClockifyEntriesByWork, orderClockifyWorkGroups } from '../../../src/utils/clockify-entry-groups'
+import {
+  getLiveTimers,
+  groupTimersBySource,
+  hasActiveTimer,
+  liveAmount,
+  liveSeconds,
+  timersInPeriod,
+} from '../../../src/utils/live-timers'
 
 function row(
   id: string,
@@ -82,7 +91,7 @@ test('unlinked entries group by description within a project and task, and only 
     ['task'],
     ['project'],
   ])
-  expect(groups[0]).toMatchObject({ completedMs: 300_000, runningSince: active.startedAt })
+  expect(groups[0]).toMatchObject({ completedMs: 300_000, running: [{ start: Date.parse(active.startedAt) }] })
 
   const now = Date.parse('2026-03-05T13:08:00Z')
   const duration = { by: 'duration', direction: 'desc' } as const
@@ -92,6 +101,130 @@ test('unlinked entries group by description within a project and task, and only 
   const updated = orderClockifyWorkGroups(groups, duration, order.nextChangeAt)
   expect(updated.groups.map(group => group.entries[0].id)).toEqual(['active', 'project', 'task'])
   expect(updated.nextChangeAt).toBeUndefined()
+})
+
+function concurrent(timerId: string, startedAt: string, sourceId: string): TrackedTimer {
+  return {
+    timerId,
+    startedAt,
+    sourceId,
+    userId: 'user',
+    workspaceId: 'workspace',
+    projectName: 'Project',
+    mode: 'internal',
+    source: 'linear',
+    callerId: null,
+    entryId: null,
+    endedAt: null,
+    state: 'active',
+    uncertain: false,
+    error: null,
+    body: { projectId: 'project', billable: true, description: sourceId },
+  }
+}
+
+test('live totals count concurrent timers once, trim at midnight and skip failed, incomplete and unrelated records', () => {
+  const midnight = Date.parse('2026-03-09T07:00:00Z')
+  const now = midnight + 60_000
+  const real = row('real', '2026-03-09T06:59:00Z').entry
+  real.projectId = 'project'
+  real.hourlyRate = { amount: 15000, currency: 'USD' }
+  const extra = concurrent('extra', '2026-03-09T07:00:30Z', 'issue')
+  const timers = getLiveTimers(
+    { id: 'user' },
+    { id: 'workspace' },
+    [{ id: 'other', hourlyRate: { amount: 6000, currency: 'USD' } }],
+    real,
+    [
+      { ...extra, mode: 'clockify', entryId: 'real' },
+      extra,
+      { ...extra, timerId: 'second', source: 'github', body: { projectId: 'other', billable: true } },
+      { ...extra, timerId: 'quick', source: 'quick_timer', body: { projectId: 'project', billable: false } },
+      { ...extra, state: 'failed' },
+      { ...extra, state: 'saving' },
+      { ...extra, endedAt: '2026-03-09T07:00:50Z' },
+      { ...extra, workspaceId: 'other' },
+      { ...extra, userId: 'other' },
+    ],
+  )
+  const issue = groupTimersBySource(timers, 'linear', new Map([['real', 'issue']])).get('issue')!
+  expect(liveSeconds(issue, now)).toBe(150)
+  expect(liveSeconds(issue, now + 1000)).toBe(152)
+  expect(liveAmount(issue, 'USD', now)).toBe(6.25)
+  expect(liveAmount(issue, 'EUR', now)).toBe(0)
+  const today = timersInPeriod(timers, midnight)
+  expect(liveSeconds(today, now)).toBe(150)
+  expect(liveSeconds(today, now + 1000)).toBe(154)
+  expect(liveAmount(today, 'USD', now)).toBe(4.25)
+})
+
+test('two concurrent timers overtake a still-running group while each group counts only its own intervals', () => {
+  const active = row('real', '2026-03-05T13:00:00Z', undefined, 'First')
+  const start = '2026-03-05T13:04:00Z'
+  const timers = getLiveTimers({ id: 'user' }, { id: 'workspace' }, [], active.entry, [
+    concurrent('a', start, 'Second'),
+    concurrent('b', start, 'Second'),
+  ])
+  const groups = groupClockifyEntriesByWork([active], active.id, timers)
+  const now = Date.parse('2026-03-05T13:07:00Z')
+  const sort = { by: 'duration', direction: 'desc' } as const
+  const before = orderClockifyWorkGroups(groups, sort, now)
+  expect(before.groups.map(group => group.title)).toEqual(['First', 'Second'])
+  expect(before.nextChangeAt).toBe(Date.parse('2026-03-05T13:08:00.001Z'))
+  const after = orderClockifyWorkGroups(groups, sort, before.nextChangeAt)
+  expect(after.groups.map(group => group.title)).toEqual(['Second', 'First'])
+  expect(after.nextChangeAt).toBeUndefined()
+})
+
+test('a saving timer freezes in the work item, group and each period until the corresponding saved data arrives', () => {
+  const start = '2026-03-05T13:00:00Z'
+  const end = '2026-03-05T14:00:00Z'
+  const record: TrackedTimer = { ...concurrent('temp', start, 'issue'), state: 'saving', endedAt: end }
+  const saved = row('confirmed', start, end, 'issue')
+  const rate = { amount: 15000, currency: 'USD' }
+  function read(confirmed: boolean) {
+    return getLiveTimers(
+      { id: 'user' },
+      { id: 'workspace', hourlyRate: rate },
+      [],
+      null,
+      [record],
+      confirmed ? [{ entry: saved.entry, internal: record, revision: 3 }] : [],
+    )
+  }
+  const now = Date.parse(end) + 30_000
+  for (const timers of [read(false), read(true)]) {
+    expect(hasActiveTimer(timers)).toBe(false)
+    expect(liveSeconds(timers, now)).toBe(3600)
+    expect(liveAmount(timers, 'USD', now)).toBe(150)
+    expect(groupClockifyEntriesByWork([], null, timers)).toMatchObject([{ completedMs: 3600000, running: [] }])
+    expect(liveSeconds(timersInPeriod(timers, Date.parse(end) - 60000, 2), now)).toBe(60)
+  }
+  expect(timersInPeriod(read(true), 0, 3)).toEqual([])
+  expect(groupClockifyEntriesByWork([saved], null, read(true))).toMatchObject([
+    { completedMs: 3600000, entries: [saved] },
+  ])
+})
+
+test('an internal preset can also match a referenced issue without inheriting another task’s rate', () => {
+  const start = '2026-03-05T13:00:00Z'
+  const preset = { ...concurrent('preset', start, 'quick'), source: 'quick_timer' as const }
+  const main = {
+    ...row('main', start).entry,
+    projectId: 'project',
+    taskId: 'specific',
+    hourlyRate: { amount: 90000, currency: 'USD' },
+  }
+  const timers = getLiveTimers(
+    { id: 'user' },
+    { id: 'workspace' },
+    [{ id: 'project', hourlyRate: { amount: 15000, currency: 'USD' } }],
+    main,
+    [preset],
+  )
+  const issue = groupTimersBySource(timers, 'linear', new Map([['preset', 'issue']])).get('issue')!
+  expect(liveAmount(issue, 'USD', Date.parse(start) + 3600000)).toBe(150)
+  expect(groupTimersBySource(timers, 'quick_timer', new Map()).get('quick')).toEqual(issue)
 })
 
 test('overlap detection excludes running and adjacent entries and cascades shifted fixes preserving durations', () => {

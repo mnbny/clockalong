@@ -1,3 +1,4 @@
+import type { LiveTimer } from '../../utils/live-timers'
 import type { DB } from '../db'
 import type { ClockifyScope } from './entry-cache'
 import type { TimeEntryWithRatesDtoV1 } from './generated/clockify'
@@ -50,13 +51,24 @@ export async function recentClockifyEntries(
     .toArray()
 }
 
+/** Pass running entries for a fixed snapshot or exclude their IDs when the dashboard adds live time. */
+export type RunningEntries = TimeEntryWithRatesDtoV1[] | { excludeIds: Set<string> }
+
+/** Keep these estimates with the same history read so a save between reads cannot count twice. */
+export async function readDisplayTimers(database: DB, scope: ClockifyScope, timers: LiveTimer[]) {
+  const ids = timers.flatMap(timer => (timer.entry?.id ? [timer.entry.id] : []))
+  const rows = await database.clockifyEntries.bulkGet(ids.map(id => [scope.userId, scope.workspaceId, id]))
+  const excludeIds = new Set(ids.filter((_, i) => !rows[i]?.entry.timeInterval?.end))
+  return { excludeIds, timers: timers.filter(timer => !timer.entry?.id || excludeIds.has(timer.entry.id)) }
+}
+
 export async function queryClockifySummaries<T>(
   database: DB,
   scope: ClockifyScope,
   workItems: T[],
   getId: (item: T) => string,
   getRef: (item: T) => string,
-  runningEntries: TimeEntryWithRatesDtoV1[],
+  runningEntries: RunningEntries,
   now = new Date(),
   deadlineAt = Infinity,
   signal?: AbortSignal,
@@ -73,7 +85,9 @@ export async function queryClockifySummaries<T>(
           return entry.id && item ? [[entry.id, getId(item)] as const] : []
         }),
       ))
-  const runningById = new Map(runningEntries.flatMap(entry => (entry.id ? [[entry.id, entry] as const] : [])))
+  const excludeIds = Array.isArray(runningEntries) ? undefined : runningEntries.excludeIds
+  const snapshotEntries = Array.isArray(runningEntries) ? runningEntries : []
+  const runningById = new Map(snapshotEntries.flatMap(entry => (entry.id ? [[entry.id, entry] as const] : [])))
   const runningRows = await database.clockifyEntries.bulkGet(
     [...runningById.keys()].map(id => [scope.userId, scope.workspaceId, id]),
   )
@@ -125,7 +139,7 @@ export async function queryClockifySummaries<T>(
         )
           addRunning()
         const end = row.entry.timeInterval?.end
-        if (runningById.has(row.id) || !end || !Number.isFinite(Date.parse(end))) continue
+        if (excludeIds?.has(row.id) || runningById.has(row.id) || !end || !Number.isFinite(Date.parse(end))) continue
         if (owners.get(row.id) === itemId)
           summaries[itemId] = addClockifyEntrySummary(summaries[itemId], row.entry, now)
       }

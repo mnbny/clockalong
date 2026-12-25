@@ -6,11 +6,13 @@ import { createClockifyEntryCache } from '../../../src/services/clockify/entry-c
 import { DB } from '../../../src/services/db'
 import { createLinearTicketCache } from '../../../src/services/linear/ticket-cache'
 import {
+  queryLinearDisplaySummaries,
   queryLinearMcpRows,
   queryLinearSummaries,
   queryLinearTickets,
 } from '../../../src/services/linear/ticket-queries'
 import { toLinearTicket } from '../../../src/services/linear/tickets'
+import { getLiveTimers, liveSeconds } from '../../../src/utils/live-timers'
 
 const caches: ReturnType<typeof createLinearTicketCache>[] = []
 function cache(name = crypto.randomUUID()) {
@@ -72,7 +74,7 @@ test('paged ticket queries return every stored viewer ticket across batch bounda
   const result = await queryLinearTickets(c.database, {
     viewerId: 'viewer',
     clockifyScope: null,
-    runningEntries: [],
+    timers: [],
     sortOrder: 'custom',
     now: new Date('2026-01-10'),
   })
@@ -110,4 +112,53 @@ test('closed ticket summaries resolve unstored references while honoring first k
   expect(summaries['closed-1']?.totalTrackedSeconds).toBe(2700)
   expect(summaries['closed-2']?.totalTrackedSeconds).toBe(600)
   expect((await c.database.linearTickets.toArray()).map(row => row.id)).toEqual(['open-1'])
+})
+
+test('an internal preset contributes to its referenced issue exactly once without taking over the Clockify stop button', async () => {
+  const c = cache()
+  const scope = { userId: 'user', workspaceId: 'workspace' }
+  const now = new Date('2026-01-02T11:00:00Z')
+  const start = '2026-01-02T10:00:00Z'
+  const description = 'Research [ref:linear:acme:TASK-123]'
+  const internal = {
+    ...scope,
+    timerId: 'timer',
+    source: 'quick_timer',
+    sourceId: 'preset',
+    startedAt: start,
+    mode: 'internal',
+    state: 'active',
+    body: { description },
+    callerId: null,
+    entryId: null,
+    endedAt: null,
+    error: null,
+    uncertain: false,
+    projectName: 'Project',
+  } as const
+  const entry = { ...scope, id: 'saved', description, timeInterval: { start, end: now.toISOString() } }
+  async function read(saved: boolean) {
+    const timers = getLiveTimers(
+      { id: 'user' },
+      { id: 'workspace' },
+      [],
+      null,
+      [internal],
+      saved ? [{ entry, internal, revision: 1 }] : [],
+    )
+    const result = await queryLinearDisplaySummaries(c.database, [toLinearTicket(issue('123'))], {
+      viewerId: 'viewer',
+      clockifyScope: scope,
+      timers,
+      now,
+    })
+    expect(result.activeId).toBeUndefined()
+    return (
+      (result.summaries['123']?.totalTrackedSeconds ?? 0) + liveSeconds(result.timers.get('123') ?? [], now.getTime())
+    )
+  }
+  expect(await read(false)).toBe(3600)
+  expect(await read(true)).toBe(3600)
+  await createClockifyEntryCache(c.database).upsert(entry, scope)
+  expect(await read(true)).toBe(3600)
 })

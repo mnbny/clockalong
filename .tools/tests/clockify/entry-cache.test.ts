@@ -99,6 +99,27 @@ test('indexed summaries include retained history, deduplicate running entries an
     totalTrackedAmountCurrency: 'USD',
     lastTrackedAt: '2026-01-06T11:30:00Z',
   })
+  // A stop can reach the entry cache before the running query finishes refreshing.
+  await c.upsert(
+    {
+      ...running,
+      timeInterval: { ...running.timeInterval, end: '2026-01-06T12:00:00Z' },
+      hourlyRate: { amount: 12000, currency: 'USD' },
+    },
+    scope,
+  )
+  function dashboard(excludeId?: string) {
+    return queryClockifySummaries(
+      c.database,
+      scope,
+      items,
+      item => item.id,
+      item => item.ref,
+      { excludeIds: new Set(excludeId ? [excludeId] : []) },
+    )
+  }
+  expect((await dashboard(running.id)).issue).toMatchObject({ totalTrackedSeconds: 3600, totalTrackedAmount: 120 })
+  expect((await dashboard()).issue).toMatchObject({ totalTrackedSeconds: 5400, totalTrackedAmount: 180 })
 })
 
 test('retained open rows do not accrue time without the authoritative running response', async () => {
