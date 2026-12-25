@@ -88,6 +88,7 @@ export const queryKeys = {
       ['clockify', 'projects', ...spreadQueryKeySegments(keys)] as const,
     runningEntry: (keys?: QueryKeySegments<ClockifyRunningEntryQueryParams>) =>
       ['clockify', 'running-entry', ...spreadQueryKeySegments(keys)] as const,
+    stoppedTimers: (params: ClockifyRunningEntryQueryParams) => ['clockify', 'stopped-timers', params] as const,
     summaryReport: (keys?: QueryKeySegments<ClockifySummaryReportQueryParams>) =>
       ['clockify', 'summary-report', ...spreadQueryKeySegments(keys)] as const,
     workspaces: ['clockify', 'workspaces'] as const,

@@ -6,11 +6,12 @@ import axios from 'axios'
 import { queryClient, queryKeys } from '../../lib/query-client'
 import { getErrorMessage } from '../../utils/errors'
 import { clockifyEntryCache } from '../clockify/entry-cache'
-import { cacheClockifyEntryResult } from '../clockify/sync'
+import { cacheClockifyEntryResult, refreshTimerDisplay } from '../clockify/sync'
 import { endClockifyTimeEntry } from '../clockify/time-entries'
 import { db } from '../db'
 import { storage } from '../storage/config'
 import { coordinateClockifyTimer, getTrackingSession } from './mutations'
+import { rememberStop } from './stopped'
 import { describeTrackedTimer, retireEndedClockifyTimers } from './store'
 
 const stops = new Map<string, ReturnType<typeof finishTimer>>()
@@ -170,6 +171,9 @@ async function finishTimer(timerId: string, requestedEnd: string, retryUncertain
             )
       if (!entry.id || !entry.timeInterval?.start || !entry.timeInterval.end)
         throw new Error('Clockify returned an incomplete saved entry.')
+      if (record.mode === 'internal' && session.lifecycle === clockifyEntryCache.getLifecycle()) {
+        rememberStop({ userId: record.userId, workspaceId: record.workspaceId }, entry, record)
+      }
       await db.trackedTimers.delete(timerId)
       return { ...entry, mode: record.mode, userId: record.userId, workspaceId: record.workspaceId }
     } catch (error) {
@@ -224,8 +228,7 @@ export async function refreshStoppedTimer(entry: Awaited<ReturnType<typeof stopT
 }
 
 export function invalidateTracking() {
-  void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.runningEntry() })
-  void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() })
+  refreshTimerDisplay()
   void queryClient.invalidateQueries({ queryKey: queryKeys.clockify.entrySync() })
 }
 

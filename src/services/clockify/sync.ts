@@ -1,24 +1,24 @@
-import type { StoredClockifyTimeEntry } from './entry-cache'
+import type { ClockifyScope, StoredClockifyTimeEntry } from './entry-cache'
 import type { TimeEntryWithRatesDtoV1, UserDtoV1, WorkspaceDtoV1 } from './generated/clockify'
 import type { PropsWithChildren } from 'react'
 
-import { queryOptions, useQuery } from '@tanstack/react-query'
-import { createContext, createElement, useCallback, useContext, useMemo } from 'react'
+import { onlineManager, skipToken, useQuery } from '@tanstack/react-query'
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo } from 'react'
 
 import { useAppAuth } from '../../hooks/useAppAuth'
 import { queryClient, queryKeys } from '../../lib/query-client'
 import { getErrorMessage } from '../../utils/errors'
 import { parseInternalRefs } from '../../utils/templates'
 import { useStorage } from '../storage/useStorage'
+import { rememberStop, retireRunningEntry } from '../tracking/stopped'
+import { readClockifyTimer } from '../tracking/store'
 import { clockify } from './client'
 import { clockifyEntryCache } from './entry-cache'
 import { getInvoicedClockifyEntryIds } from './invoicing'
 import { formatClockifyEntryFilterDate } from './ranges'
-import {
-  clockifyEntrySyncDays,
-  type ClockifyEntrySyncIntervalOption,
-  getClockifyEntrySyncIntervalMilliseconds,
-} from './sync-settings'
+import { refreshClockifySummaries } from './summary-reports'
+import { clockifyEntrySyncDays, getClockifyEntrySyncIntervalMilliseconds } from './sync-settings'
+import { getRunningClockifyTimeEntries } from './time-entries'
 import { selectClockifyWorkspace } from './workspaces'
 
 const clockifyEntrySyncPageSize = 100
@@ -83,41 +83,51 @@ function useClockifySyncData() {
   const userId = userQuery.data?.id
   const workspaceId = selectedWorkspace?.id
   const syncEnabled = Boolean(clockifyAuthenticated && userId && workspaceId)
-  const syncQuery = useQuery(
-    clockifyEntrySyncQueryOptions({ userId, workspaceId, enabled: syncEnabled, interval: clockifyEntrySyncInterval }),
+  const runningQuery = useQuery<TimeEntryWithRatesDtoV1[]>({
+    queryKey: queryKeys.clockify.runningEntry({ params: syncEnabled ? { userId, workspaceId } : {} }),
+    queryFn: skipToken,
+  })
+  const runningEntry = useMemo(
+    () =>
+      runningQuery.data?.find(
+        entry =>
+          (!entry.userId || entry.userId === userId) &&
+          (!entry.workspaceId || entry.workspaceId === workspaceId) &&
+          !entry.timeInterval?.end,
+      ) ?? null,
+    [runningQuery.data, userId, workspaceId],
   )
+
+  useEffect(() => {
+    if (!syncEnabled) return
+    refreshTimerDisplay()
+    const interval = window.setInterval(() => {
+      if (!document.hidden) refreshTimerDisplay()
+    }, 15 * 60_000)
+    window.addEventListener('online', refreshTimerDisplay)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('online', refreshTimerDisplay)
+    }
+  }, [syncEnabled, userId, workspaceId])
+
+  const syncQuery = useQuery({
+    queryKey: queryKeys.clockify.entrySync({ params: { userId, workspaceId } }),
+    queryFn: () => syncClockifyEntries({ userId: userId!, workspaceId: workspaceId! }),
+    enabled: syncEnabled,
+    refetchInterval: getClockifyEntrySyncIntervalMilliseconds(clockifyEntrySyncInterval),
+    staleTime: 60_000,
+  })
   const syncNow = useCallback(() => syncQuery.refetch(), [syncQuery])
 
   return {
     lastSyncResult: syncQuery.data ?? null,
     syncNow,
-    queries: {
-      syncQuery,
-    },
+    queries: { syncQuery, userQuery, workspacesQuery },
+    runningEntry,
+    selectedWorkspace,
     syncing: syncQuery.isFetching,
   }
-}
-
-function clockifyEntrySyncQueryOptions({
-  userId,
-  workspaceId,
-  enabled,
-  interval,
-}: {
-  userId: string | undefined
-  workspaceId: string | undefined
-  enabled: boolean
-  interval: ClockifyEntrySyncIntervalOption
-}) {
-  return queryOptions({
-    queryKey: queryKeys.clockify.entrySync({
-      params: { userId, workspaceId },
-    }),
-    queryFn: () => syncClockifyEntries({ userId: userId!, workspaceId: workspaceId! }),
-    enabled,
-    refetchInterval: getClockifyEntrySyncIntervalMilliseconds(interval),
-    staleTime: 60_000,
-  })
 }
 
 type ClockifySyncContext = ReturnType<typeof useClockifySyncData>
@@ -139,7 +149,84 @@ export async function clearSyncedClockifyTimeEntries() {
   return clockifyEntryCache.clear()
 }
 
-export async function syncClockifyEntries({ userId, workspaceId, start: requestedStart }: ClockifyEntrySyncOptions) {
+export function activeClockifyScope() {
+  const user = queryClient.getQueryData<UserDtoV1>(queryKeys.clockify.loggedUser)
+  const workspaces = queryClient.getQueryData<WorkspaceDtoV1[]>(queryKeys.clockify.workspaces)
+  const workspace = selectClockifyWorkspace(user, workspaces)
+  if (!user?.id || !workspace?.id) return
+  const scope = { userId: user.id, workspaceId: workspace.id }
+  const queryKey = queryKeys.clockify.runningEntry({ params: scope })
+  if (queryClient.getQueryCache().find({ queryKey })?.getObserversCount()) return scope
+}
+
+export function refreshTimerDisplay() {
+  const scope = activeClockifyScope()
+  if (!scope || !onlineManager.isOnline()) return
+  void refreshClockifyTimers(scope, 'visible').catch(error =>
+    console.warn('[clockify sync] Could not refresh timers:', error),
+  )
+}
+
+/** Resolve external stops before requesting reports that may already include their time. */
+export async function refreshClockifyTimers(scope: ClockifyScope, reports: 'all' | 'visible' = 'all') {
+  await refreshClockifyRunningEntry(scope)
+  const summaryKey = queryKeys.clockify.summaryReport({ params: { ...scope, period: 'today' } })
+  if (reports === 'all' || queryClient.getQueryCache().find({ queryKey: summaryKey })?.getObserversCount()) {
+    await refreshClockifySummaries(scope)
+  }
+}
+
+export async function refreshClockifyRunningEntry(scope: ClockifyScope) {
+  const { userId, workspaceId } = scope
+  const lifecycle = clockifyEntryCache.getLifecycle()
+  function assertCurrent() {
+    if (lifecycle !== clockifyEntryCache.getLifecycle()) throw new Error('Clockify account changed during refresh')
+  }
+
+  const key = queryKeys.clockify.runningEntry({ params: scope })
+  const previous = queryClient.getQueryData<TimeEntryWithRatesDtoV1[]>(key)?.[0]
+  const running = await queryClient.fetchQuery({
+    queryKey: queryKeys.clockify.runningEntry({ params: scope, other: ['list'] }),
+    queryFn: () => getRunningClockifyTimeEntries(userId, workspaceId),
+    gcTime: 0,
+    networkMode: 'always',
+  })
+  assertCurrent()
+  const { clockifyEntries } = clockifyEntryCache.database
+  const next = running[0]
+  let current = next
+  if (previous?.id && previous.id !== next?.id) {
+    const id = previous.id
+    const row = await clockifyEntries.get([userId, workspaceId, id])
+    assertCurrent()
+    if (row?.entry.timeInterval?.end) retireRunningEntry(scope, row.entry)
+    else {
+      const entry = await queryClient.fetchQuery({
+        queryKey: queryKeys.clockify.runningEntry({ params: scope, other: ['entry', id] }),
+        queryFn: () => readClockifyTimer(clockify, id, workspaceId),
+        gcTime: 0,
+        networkMode: 'always',
+      })
+      assertCurrent()
+      // Clockify's running list can lag both a confirmed start and a switch.
+      if (entry?.timeInterval?.end) await cacheClockifyEntryResult(entry, previous, lifecycle)
+      else if (entry && !next) current = previous
+      else if (entry && next?.timeInterval?.start) {
+        rememberStop(scope, {
+          ...previous,
+          timeInterval: { ...previous.timeInterval, end: next.timeInterval.start },
+        })
+      }
+    }
+  }
+  const cached = current?.id ? await clockifyEntries.get([userId, workspaceId, current.id]) : undefined
+  assertCurrent()
+  if (cached?.entry.timeInterval?.end) retireRunningEntry(scope, cached.entry)
+  queryClient.setQueryData(key, current && !cached?.entry.timeInterval?.end ? [current] : [])
+}
+
+export async function syncClockifyEntries(options: ClockifyEntrySyncOptions) {
+  const { userId, workspaceId, start: requestedStart } = options
   const generation = clockifyEntryCache.beginSync()
   const now = new Date()
   const initialRevision = await clockifyEntryCache.getRevision()
@@ -236,6 +323,17 @@ export async function syncClockifyEntries({ userId, workspaceId, start: requeste
       generation,
       initialRevision,
     )
+    const scope = { userId, workspaceId }
+    const current = queryClient.getQueryData<TimeEntryWithRatesDtoV1[]>(
+      queryKeys.clockify.runningEntry({ params: scope }),
+    )?.[0]
+    if (current?.id && entriesToSync.some(entry => entry.id === current.id && entry.timeInterval?.end)) {
+      const stored = await clockifyEntryCache.database.clockifyEntries.get([userId, workspaceId, current.id])
+      if (stored?.entry.timeInterval?.end) {
+        retireRunningEntry(scope, stored.entry)
+        refreshTimerDisplay()
+      }
+    }
     entriesInserted += upsertResult.inserted
     entriesStored += upsertResult.stored
     entriesUpdated += upsertResult.updated
@@ -293,6 +391,9 @@ export async function cacheClockifyEntryResult(
     undefined,
     lifecycle,
   )
+  if (result.stored && entry.timeInterval.end && lifecycle === clockifyEntryCache.getLifecycle()) {
+    retireRunningEntry({ userId, workspaceId: entry.workspaceId }, entry)
+  }
   return result.stored > 0
 }
 
@@ -302,7 +403,7 @@ function getClockifyEntrySyncStart(days: number, now: Date) {
   return start
 }
 
-export async function refreshClockifyEntriesAfterChanges(scope: { userId: string; workspaceId: string }, start: Date) {
+export async function refreshClockifyEntriesAfterChanges(scope: ClockifyScope, start: Date) {
   // A background retry must finish before it can supersede the post-write refresh.
   await queryClient
     .getQueryCache()
@@ -311,9 +412,10 @@ export async function refreshClockifyEntriesAfterChanges(scope: { userId: string
       exact: true,
     })
     ?.promise?.catch(() => {})
+  const activeScope = activeClockifyScope()
   const refreshed = await Promise.allSettled([
     syncClockifyEntries({ ...scope, start }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.clockify.summaryReport() }, { throwOnError: true }),
+    activeScope && refreshClockifyTimers(activeScope),
   ])
   for (const refresh of refreshed) {
     if (refresh.status === 'rejected') console.warn('[clockify sync] Could not refresh after changes:', refresh.reason)

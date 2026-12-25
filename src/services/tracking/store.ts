@@ -31,7 +31,8 @@ export function readTrackedTimers(userId: string) {
   return db.trackedTimers.where('userId').equals(userId).sortBy('startedAt')
 }
 
-export function removeClockifyTimerReference({ id, userId, workspaceId }: TimeEntryWithRatesDtoV1) {
+export function removeClockifyTimerReference(entry: TimeEntryWithRatesDtoV1) {
+  const { id, userId, workspaceId } = entry
   if (!id || !userId || !workspaceId) return Promise.resolve(0)
   return db.trackedTimers
     .where('[userId+workspaceId]')
@@ -69,11 +70,21 @@ export async function retireEndedClockifyTimers(
 
 async function hasClockifyEntryEnded(client: typeof clockify, id: string, workspaceId: string) {
   try {
-    return !!(await client.getTimeEntry({ params: { id, workspaceId } })).timeInterval?.end
+    const entry = await readClockifyTimer(client, id, workspaceId)
+    return !entry || !!entry.timeInterval?.end
+  } catch {
+    return false
+  }
+}
+
+export async function readClockifyTimer(client: typeof clockify, id: string, workspaceId: string) {
+  try {
+    return await client.getTimeEntry({ params: { id, workspaceId } })
   } catch (error) {
     // Clockify can reject a lookup for a deleted entry with 400 instead of 404.
     const status = axios.isAxiosError(error) ? error.response?.status : undefined
-    return status === 400 || status === 404
+    if (status === 400 || status === 404) return null
+    throw error
   }
 }
 

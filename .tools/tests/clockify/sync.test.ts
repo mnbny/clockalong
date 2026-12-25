@@ -1,4 +1,5 @@
 import type { TimeEntryWithRatesDtoV1 } from '../../../src/services/clockify/generated/clockify'
+import type { ClockifySummary } from '../../../src/services/clockify/summary-reports'
 
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
@@ -8,9 +9,12 @@ import { clockifyEntryCache } from '../../../src/services/clockify/entry-cache'
 import {
   cacheClockifyEntryResult,
   clearSyncedClockifyTimeEntries,
+  refreshClockifyTimers,
   syncClockifyEntries,
 } from '../../../src/services/clockify/sync'
 import { db } from '../../../src/services/db'
+import { releaseStops, type StoppedTimer, stopRevision } from '../../../src/services/tracking/stopped'
+import { getLiveTimers, liveSeconds, timersInPeriod } from '../../../src/utils/live-timers'
 
 const scope = { userId: 'user', workspaceId: 'workspace' }
 function entry(id: string | undefined, overrides: Partial<TimeEntryWithRatesDtoV1> = {}): TimeEntryWithRatesDtoV1 {
@@ -31,6 +35,7 @@ async function store(value: TimeEntryWithRatesDtoV1) {
 }
 
 beforeEach(() => {
+  vi.spyOn(clockifyReports, 'generateSummaryReport').mockResolvedValue({ totals: [{ totalTime: 3600 }] })
   vi.spyOn(clockifyReports, 'generateDetailedReport').mockImplementation(async () => ({ totals: [], timeentries: [] }))
 })
 
@@ -39,6 +44,102 @@ afterEach(async () => {
   vi.useRealTimers()
   queryClient.clear()
   await clearSyncedClockifyTimeEntries()
+})
+
+test('saving a completed entry retires only its matching running timer before reports refresh', async () => {
+  const key = queryKeys.clockify.runningEntry({ params: scope })
+  const active = entry('active', { timeInterval: { start: new Date(Date.now() - 86400000).toISOString() } })
+  queryClient.setQueryData(key, [active])
+  const before = stopRevision()
+  const today = queryKeys.clockify.summaryReport({ params: { ...scope, period: 'today' } })
+  let finish!: () => void
+  vi.spyOn(clockify, 'getTimeEntries').mockResolvedValueOnce([active]).mockResolvedValue([])
+  vi.mocked(clockifyReports.generateSummaryReport).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        finish = () => resolve({ totals: [{ totalTime: 0 }] })
+      }),
+  )
+  const staleReport = refreshClockifyTimers(scope)
+  await vi.waitFor(() => expect(finish).toBeDefined())
+  await store(entry('other'))
+  expect(queryClient.getQueryData(key)).toEqual([active])
+  await store(entry('active'))
+  expect(queryClient.getQueryData(key)).toEqual([])
+  const stoppedKey = queryKeys.clockify.stoppedTimers(scope)
+  const stops = queryClient.getQueryData<StoppedTimer[]>(stoppedKey)
+  const timers = getLiveTimers({ id: 'user' }, { id: 'workspace' }, [], null, [], stops)
+  expect(liveSeconds(timersInPeriod(timers, 0, before), Date.now() + 10000)).toBe(3600)
+  expect(liveSeconds(timersInPeriod(timers, 0, stopRevision()), Date.now() + 10000)).toBe(0)
+  await releaseStops(scope, before)
+  expect(queryClient.getQueryData(stoppedKey)).toHaveLength(1)
+  await refreshClockifyTimers(scope)
+  await releaseStops(scope, stopRevision())
+  expect(queryClient.getQueryData(stoppedKey)).toEqual([])
+  finish()
+  await staleReport
+  expect(queryClient.getQueryData<ClockifySummary>(today)?.totals?.[0]?.totalTime).toBe(3600)
+})
+
+test.each([false, true])(
+  'a report refresh resolves an external stop before counting the next timer (switched: %s)',
+  async switched => {
+    const key = queryKeys.clockify.runningEntry({ params: scope })
+    const saved = entry('previous')
+    const previous = { ...saved, timeInterval: { start: saved.timeInterval!.start } }
+    const next = switched ? [entry('next', { timeInterval: { start: saved.timeInterval!.end } })] : []
+    await store(previous)
+    queryClient.setQueryData(key, [previous])
+    vi.spyOn(clockify, 'getTimeEntries').mockResolvedValue(next)
+    vi.spyOn(clockify, 'getTimeEntry').mockResolvedValue(saved)
+    await refreshClockifyTimers(scope)
+    expect(queryClient.getQueryData(key)).toEqual(next)
+    expect((await db.clockifyEntries.get(['user', 'workspace', 'previous']))?.entry.timeInterval).toEqual(
+      saved.timeInterval,
+    )
+    const stops = queryClient.getQueryData<StoppedTimer[]>(queryKeys.clockify.stoppedTimers(scope))
+    const timers = getLiveTimers({ id: 'user' }, { id: 'workspace' }, [], next[0] ?? null, [], stops)
+    const now = Date.parse(saved.timeInterval!.end!) + 10_000
+    expect(liveSeconds(timers, now)).toBe(switched ? 3610 : 3600)
+    for (const period of ['today', 'week', 'month']) {
+      const report = queryClient.getQueryData<ClockifySummary>(
+        queryKeys.clockify.summaryReport({ params: { ...scope, period } }),
+      )
+      const live = liveSeconds(timersInPeriod(timers, 0, report?.through), now)
+      expect((report?.totals?.[0]?.totalTime ?? 0) + live).toBe(switched ? 3610 : 3600)
+    }
+  },
+)
+
+test('entry sync retires an externally stopped timer even when the running list still returns it', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  const key = queryKeys.clockify.runningEntry({ params: scope })
+  const saved = entry('ended')
+  const previous = { ...saved, timeInterval: { start: saved.timeInterval!.start } }
+  queryClient.setQueryData(key, [previous])
+  vi.spyOn(clockify, 'getTimeEntries').mockResolvedValueOnce([saved]).mockResolvedValue([previous])
+  await syncClockifyEntries(scope)
+  expect(queryClient.getQueryData(key)).toEqual([])
+  await refreshClockifyTimers(scope)
+  expect(queryClient.getQueryData(key)).toEqual([])
+})
+
+test('a lagging entry lookup keeps a timer switch visible without writing an estimated stop into history', async () => {
+  const key = queryKeys.clockify.runningEntry({ params: scope })
+  const previous = entry('previous', { timeInterval: { start: '2026-05-15T10:00:00Z' } })
+  const next = entry('next', { timeInterval: { start: '2026-05-15T11:00:00Z' } })
+  await store(previous)
+  queryClient.setQueryData(key, [previous])
+  vi.spyOn(clockify, 'getTimeEntries').mockResolvedValueOnce([]).mockResolvedValueOnce([next])
+  vi.spyOn(clockify, 'getTimeEntry').mockResolvedValue(previous)
+  await refreshClockifyTimers(scope)
+  expect(queryClient.getQueryData(key)).toEqual([previous])
+  await refreshClockifyTimers(scope)
+  expect(queryClient.getQueryData(key)).toEqual([next])
+  expect(queryClient.getQueryData(queryKeys.clockify.stoppedTimers(scope))).toMatchObject([
+    { entry: { id: previous.id, timeInterval: { end: next.timeInterval?.start } } },
+  ])
+  expect((await db.clockifyEntries.get(['user', 'workspace', 'previous']))?.entry.timeInterval?.end).toBeUndefined()
 })
 
 test('changing the selected account while a fetch is in flight prevents the old result from being stored', async () => {

@@ -1,4 +1,5 @@
 import type { TimeEntryWithRatesDtoV1 } from '../../../src/services/clockify/generated/clockify'
+import type { StoppedTimer } from '../../../src/services/tracking/stopped'
 
 import { AxiosError, AxiosHeaders } from 'axios'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -13,6 +14,7 @@ import { db } from '../../../src/services/db'
 import { storage } from '../../../src/services/storage/config'
 import { startTrackedTimer, stopTrackedTimer } from '../../../src/services/tracking/coordinator'
 import { describeTrackedTimer, retireEndedClockifyTimers } from '../../../src/services/tracking/store'
+import { getLiveTimers, hasActiveTimer, liveSeconds } from '../../../src/utils/live-timers'
 
 let running: TimeEntryWithRatesDtoV1 | null
 const entries = new Map<string, TimeEntryWithRatesDtoV1>()
@@ -141,7 +143,20 @@ test('concurrent stops share a save, retain the first end, and never automatical
 
 test('stops persist their pending interval before credentials load and retry definite failures with the same end', async () => {
   await startTrackedTimer(draft())
-  const internal = await startTrackedTimer(draft())
+  const input = draft()
+  input.body.start = new Date(Date.now() - 60000).toISOString()
+  const internal = await startTrackedTimer(input)
+  const stoppedKey = queryKeys.clockify.stoppedTimers({ userId: 'user', workspaceId: 'workspace' })
+  async function display() {
+    return getLiveTimers(
+      { id: 'user' },
+      { id: 'workspace' },
+      [],
+      null,
+      await db.trackedTimers.toArray(),
+      queryClient.getQueryData<StoppedTimer[]>(stoppedKey),
+    )
+  }
   let fail!: (error: Error) => void
   vi.mocked(auth.getTauriClockifyApiKey).mockImplementationOnce(
     () =>
@@ -154,6 +169,10 @@ test('stops persist their pending interval before credentials load and retry def
   await vi.waitFor(() => expect(fail).toBeDefined())
   const pending = (await db.trackedTimers.get(internal.timerId))!
   expect(pending).toMatchObject({ state: 'saving', endedAt: expect.any(String), uncertain: false })
+  const saving = await display()
+  expect(hasActiveTimer(saving)).toBe(false)
+  const frozen = describeTrackedTimer(pending).elapsedSeconds
+  expect(liveSeconds(saving, Date.now() + 60000)).toBe(frozen)
   fail(new Error('Credentials unavailable'))
   await rejected
   expect(await db.trackedTimers.get(internal.timerId)).toMatchObject({
@@ -162,8 +181,10 @@ test('stops persist their pending interval before credentials load and retry def
     uncertain: false,
   })
   expect(entries.size).toBe(1)
+  expect(await display()).toEqual([])
   const result = await stopTrackedTimer(internal.timerId)
   expect(result).toMatchObject({ mode: 'internal', timeInterval: { end: pending.endedAt } })
+  expect(liveSeconds(await display(), Date.now() + 120000)).toBe(frozen)
   expect(entries.size).toBe(2)
 })
 
