@@ -420,7 +420,10 @@ export async function refreshClockifyEntriesAfterChanges(scope: ClockifyScope, s
   for (const refresh of refreshed) {
     if (refresh.status === 'rejected') console.warn('[clockify sync] Could not refresh after changes:', refresh.reason)
   }
-  return refreshed.some(refresh => refresh.status === 'rejected')
+  return {
+    entriesRefreshed: refreshed[0].status === 'fulfilled',
+    refreshFailed: refreshed.some(refresh => refresh.status === 'rejected'),
+  }
 }
 
 function getClockifyEntryRefCounts(entries: TimeEntryWithRatesDtoV1[]) {

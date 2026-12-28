@@ -39,7 +39,7 @@ async function repairClockifyMonthOverlaps(scope: ClockifyScope, timeZone?: stri
     })
   } finally {
     if (lifecycle === clockifyEntryCache.getLifecycle()) {
-      result.refreshFailed = await refreshClockifyEntriesAfterChanges(scope, range.start)
+      result.refreshFailed = (await refreshClockifyEntriesAfterChanges(scope, range.start)).refreshFailed
     } else {
       result.refreshFailed = true
     }

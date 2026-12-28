@@ -199,7 +199,7 @@ async function collapseMonthEntries(scope: ClockifyScope, timeZone?: string) {
   } finally {
     result.refreshFailed =
       lifecycle === clockifyEntryCache.getLifecycle()
-        ? await refreshClockifyEntriesAfterChanges(scope, new Date(operation.start))
+        ? (await refreshClockifyEntriesAfterChanges(scope, new Date(operation.start))).refreshFailed
         : true
     if (!complete && !result.refreshFailed) {
       // A failed bulk response can still leave deletions saved. Only a complete sync confirms absences.
