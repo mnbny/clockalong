@@ -110,8 +110,15 @@ test('holding trash selects once, across pages, and a confirmation only includes
   await click('Select job-15')
   expect(container.querySelectorAll('[role="alert"]')).toHaveLength(1)
   expect(container.querySelector('[role="alert"]')?.textContent).toContain('3 entries selected')
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('15m total')
+
+  const edited = row('job-0')
+  edited.entry.timeInterval.end = '2026-04-15T14:08:23.000Z'
+  await render(rows.map(entry => (entry.id === edited.id ? edited : entry)))
+  await act(() => vi.advanceTimersByTimeAsync(20))
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('18m 23s total')
   await click('Delete')
-  expect(container.querySelector('dialog[open]')?.textContent).toContain('15m')
+  expect(container.querySelector('dialog[open]')?.textContent).toContain('18m 23s')
   await click('Cancel deletion')
   expect(button('Deselect job-15')?.getAttribute('aria-pressed')).toBe('true')
 
@@ -120,6 +127,7 @@ test('holding trash selects once, across pages, and a confirmation only includes
     'job-1',
   )
   await act(() => vi.advanceTimersByTimeAsync(20))
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('5m total')
   await click('Delete')
   expect(container.querySelector('dialog[open]')?.textContent).toContain('job-15')
   await click('Cancel deletion')

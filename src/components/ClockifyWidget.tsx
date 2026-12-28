@@ -970,6 +970,7 @@ function useEntryDeletion(entries: SyncedClockifyTimeEntry[], activeEntryId: str
 
   const toastId = useRef<string | number>(undefined)
   const selecting = selected.length > 0
+  const selectedDuration = useMemo(() => formatTotalEntryDuration(selected), [selected])
   useEffect(() => {
     if (!selecting) return
     return () => {
@@ -985,10 +986,11 @@ function useEntryDeletion(entries: SyncedClockifyTimeEntry[], activeEntryId: str
       // Keep the rightmost column of trash buttons reachable.
       position: 'bottom-center',
       icon: <IconTrash className="size-5" />,
+      description: `${selectedDuration} total`,
       action: { label: 'Delete', onClick: () => setTarget('selection') },
       onCancel: cancelSelection,
     })
-  }, [selected.length, cancelSelection])
+  }, [selected.length, selectedDuration, cancelSelection])
 
   const mutation = useMutation({
     mutationFn: deleteClockifyEntries,
@@ -1108,7 +1110,6 @@ type ClockifyEntryDeleteDialogProps = {
 function ClockifyEntryDeleteDialog(props: ClockifyEntryDeleteDialogProps) {
   const { entries, timeZone, pending, onCancel, onConfirm } = props
   const entry = entries.length === 1 ? entries[0].entry : null
-  const totalMs = entries.reduce((sum, row) => sum + (entryDurationMs(row.entry) ?? 0), 0)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
@@ -1132,7 +1133,7 @@ function ClockifyEntryDeleteDialog(props: ClockifyEntryDeleteDialogProps) {
           <p className="text-base-content/60 text-sm">
             {entry
               ? 'This permanently deletes the entry from Clockify.'
-              : `This permanently deletes ${formatShortDuration(totalMs)} of tracked time from Clockify.`}
+              : `This permanently deletes ${formatTotalEntryDuration(entries)} of tracked time from Clockify.`}
           </p>
         </div>
         {!!entry && (
@@ -1300,6 +1301,11 @@ function entryDurationMs(entry: TimeEntryWithRatesDtoV1) {
 function formatEntryDuration(entry: TimeEntryWithRatesDtoV1) {
   const duration = entryDurationMs(entry)
   return duration === null ? 'n/a' : formatShortDuration(duration)
+}
+
+function formatTotalEntryDuration(entries: SyncedClockifyTimeEntry[]) {
+  const totalMs = entries.reduce((sum, row) => sum + (entryDurationMs(row.entry) ?? 0), 0)
+  return formatShortDuration(totalMs)
 }
 
 function clockifyWidgetLog(message: string, details?: unknown) {
