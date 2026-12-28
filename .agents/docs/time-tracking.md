@@ -48,7 +48,11 @@ Completed entry creation leaves the running timer unchanged. Overlaps are permit
 
 Successful writes update the local cache when the response identifies the entry, then refresh entries and reports. Stopping a timer makes its completed activity available for source summaries and ordering.
 
-Users can delete individual entries from the Clockify table after confirmation. After Clockify confirms deletion, the app updates its local cache and refreshes entries, reports, and running timer state.
+All four Clockify views let users edit and delete completed entries. A click on the trash button opens confirmation for one entry. A long press or Shift+F10 selects the first entry for bulk deletion. Subsequent clicks on trash buttons select or deselect entries.
+
+The selection persists across pages, group expansion, and sort changes within one view. A persistent toast shows the count and offers Delete and Cancel. Delete opens a confirmation dialog. Cancel in the dialog preserves the selection. Cancel in the toast or Escape outside a dialog clears it. A change of view, date range, account, or workspace also clears the selection.
+
+After Clockify confirms deletion, Clockalong removes the entries from the cache and refreshes entries, reports, and timer state. If a batch fails or Clockify omits a result, Clockalong stops and checks the affected range. The remaining entries stay selected for review.
 
 ## Overlap repair
 
