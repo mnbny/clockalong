@@ -1,10 +1,12 @@
 import type { TimeEntryWithRatesDtoV1 } from '../../../src/services/clockify/generated/clockify'
 import type { ClockifySummary } from '../../../src/services/clockify/summary-reports'
 
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { QueryObserver } from '@tanstack/react-query'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { queryClient, queryKeys } from '../../../src/lib/query-client'
 import { clockify, clockifyReports } from '../../../src/services/clockify/client'
+import { applyClockifyDeletions, deleteClockifyEntries } from '../../../src/services/clockify/delete-entries'
 import { clockifyEntryCache } from '../../../src/services/clockify/entry-cache'
 import {
   cacheClockifyEntryResult,
@@ -277,4 +279,76 @@ test('a direct edit made while a page is in flight is neither deleted nor overwr
   await sync
   expect((await db.clockifyEntries.get(['user', 'workspace', 'omitted']))?.entry.description).toBe('new omission')
   expect((await db.clockifyEntries.get(['user', 'workspace', 'returned']))?.entry.description).toBe('new payload')
+})
+
+test('a lost delete response on a later batch reconciles the selected range, including day one of a 31-day month', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T19:00:00Z'))
+  const originals = Array.from({ length: 27 }, (_, i) =>
+    entry(String(i).padStart(2, '0'), {
+      timeInterval: { start: '2026-12-01T08:00:00Z', end: '2026-12-01T09:00:00Z' },
+    }),
+  )
+  for (const value of originals) await store(value)
+  const rows = await db.clockifyEntries.toArray()
+  const remote = new Map(originals.map(value => [value.id!, value]))
+  vi.spyOn(clockify, 'deleteMany').mockImplementation(async (_, request) => {
+    const ids = request.queries['time-entry-ids']
+    if (ids.length > 25) throw new Error('Request too large')
+    for (const id of ids) {
+      remote.delete(id)
+      if (id === '25') throw new Error('Connection lost')
+    }
+    return ids.map(id => ({ id }))
+  })
+  vi.spyOn(clockify, 'getTimeEntries').mockImplementation(async () => [...remote.values()])
+
+  const deletion = await deleteClockifyEntries(rows)
+  const { deletedIds } = await applyClockifyDeletions(deletion)
+  expect(deletedIds.size).toBe(26)
+  expect(deletedIds.has('26')).toBe(false)
+  expect((await db.clockifyEntries.toArray()).map(row => row.id)).toEqual(['26'])
+})
+
+test('an incomplete delete receipt keeps unconfirmed entries when refresh fails and leaves later batches alone', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  const originals = Array.from({ length: 26 }, (_, i) => entry('row-' + i))
+  for (const value of originals) await store(value)
+  const rows = await db.clockifyEntries.toArray()
+  vi.spyOn(clockify, 'deleteMany').mockImplementation(async (_, request) =>
+    request.queries['time-entry-ids'].filter(id => id !== 'row-0').map(id => ({ id })),
+  )
+  vi.spyOn(clockify, 'getTimeEntries').mockRejectedValue(new Error('Offline'))
+
+  const deletion = await deleteClockifyEntries(rows)
+  const { deletedIds, refreshFailed } = await applyClockifyDeletions(deletion)
+  expect(refreshFailed).toBe(true)
+  expect(deletedIds.size).toBe(24)
+  expect((await db.clockifyEntries.toArray()).map(row => row.id)).toEqual(['row-0', rows[25].id])
+})
+
+test('a final single delete with a lost reply is confirmed by entry sync even if the summary report fails', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  queryClient.setQueryData(queryKeys.clockify.loggedUser, { id: scope.userId, activeWorkspace: scope.workspaceId })
+  queryClient.setQueryData(queryKeys.clockify.workspaces, [{ id: scope.workspaceId }])
+  const observer = new QueryObserver(queryClient, {
+    queryKey: queryKeys.clockify.runningEntry({ params: scope }),
+    enabled: false,
+    initialData: [],
+  })
+  onTestFinished(observer.subscribe(() => {}))
+  await store(entry('last'))
+  const rows = await db.clockifyEntries.toArray()
+  vi.spyOn(clockify, 'deleteTimeEntry').mockRejectedValue(new Error('Lost response'))
+  vi.spyOn(clockify, 'getTimeEntries').mockResolvedValue([])
+  vi.mocked(clockifyReports.generateSummaryReport).mockRejectedValue(new Error('Report unavailable'))
+
+  const deletion = await deleteClockifyEntries(rows)
+  const { deletedIds, refreshFailed } = await applyClockifyDeletions(deletion)
+  expect(deletedIds).toEqual(new Set(['last']))
+  expect(refreshFailed).toBe(true)
+  expect(await db.clockifyEntries.count()).toBe(0)
 })
