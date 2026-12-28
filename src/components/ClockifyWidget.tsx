@@ -2,6 +2,7 @@ import type { TimeEntryWithRatesDtoV1 } from '../services/clockify/generated/clo
 import type { ClockifySummary } from '../services/clockify/summary-reports'
 
 import { formatCurrency } from '@automattic/format-currency'
+import { useHotkeys, useLongPress } from '@mantine/hooks'
 import {
   IconArrowsJoin,
   IconBrandGithub,
@@ -28,6 +29,7 @@ import { queryClient, queryKeys } from '../lib/query-client'
 import { clockify } from '../services/clockify/client'
 import { getClockifyCollapseGroups } from '../services/clockify/collapse'
 import { clockifyCollapseOperationId, collapseClockifyMonthEntries } from '../services/clockify/collapse-entries'
+import { applyClockifyDeletions, deleteClockifyEntries } from '../services/clockify/delete-entries'
 import { clockifyEntryCache } from '../services/clockify/entry-cache'
 import { clockifyEntriesInRange } from '../services/clockify/entry-queries'
 import { fixClockifyMonthOverlaps } from '../services/clockify/overlap-repair'
@@ -44,7 +46,6 @@ import { db } from '../services/db'
 import { useStorage } from '../services/storage/useStorage'
 import { invalidateTracking } from '../services/tracking/coordinator'
 import { releaseStops } from '../services/tracking/stopped'
-import { removeClockifyTimerReference } from '../services/tracking/store'
 import {
   type ClockifyGroupRow,
   type ClockifyGroupSort,
@@ -77,7 +78,7 @@ export function ClockifyWidget() {
   const [clockifyDefaultProject] = useStorage('clockifyDefaultProject')
   const [clockifyOverrideProject, setClockifyOverrideProject] = useStorage('clockifyOverrideProject')
   const [clockifyOverrideProjectVisibility] = useStorage('clockifyOverrideProjectVisibility')
-  const [quickTimersActiveEntry, setQuickTimersActiveEntry] = useStorage('quickTimersActiveEntry')
+  const [, setQuickTimersActiveEntry] = useStorage('quickTimersActiveEntry')
   const [collapseThresholdMinutes] = useStorage('clockifyCollapseThresholdMinutes')
   const [collapseChunkMinutes] = useStorage('clockifyCollapseChunkMinutes')
   const [collapseExcludeInvoiced] = useStorage('clockifyCollapseExcludeInvoiced')
@@ -85,7 +86,6 @@ export function ClockifyWidget() {
   const [entryView, setEntryView] = useState<ClockifyEntryView>('today')
   const [groupSort, setGroupSort] = useState<ClockifyGroupSort>({ by: 'recency', direction: 'desc' })
   const [editingEntry, setEditingEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
-  const [deletingEntry, setDeletingEntry] = useState<SyncedClockifyTimeEntry | null>(null)
   const [manualEntry, setManualEntry] = useState<TimeEntryWithRatesDtoV1 | null>(null)
   const {
     userQuery,
@@ -332,34 +332,6 @@ export function ClockifyWidget() {
       invalidateTracking()
     },
   })
-  const deleteEntryMutation = useMutation({
-    mutationFn: (entry: SyncedClockifyTimeEntry) =>
-      clockify.deleteTimeEntry(undefined, { params: { id: entry.id, workspaceId: entry.workspaceId } }),
-    onMutate: () => clockifyEntryCache.getLifecycle(),
-    onError: error => {
-      appToast.error('Could not delete Clockify entry', { description: getErrorMessage(error) })
-    },
-    onSuccess: async (_, entry, lifecycle) => {
-      try {
-        await removeClockifyTimerReference(entry)
-      } catch (error) {
-        console.warn('[clockify sync] Could not retire deleted timer reference:', error)
-      }
-      try {
-        await clockifyEntryCache.remove(entry.id, entry, lifecycle)
-      } catch (error) {
-        console.warn('[clockify sync] Could not remove deleted entry from cache:', error)
-        appToast.warning('Entry deleted, but the local cache could not be updated. Sync to update the display.')
-      }
-      setDeletingEntry(null)
-      if (lifecycle !== clockifyEntryCache.getLifecycle()) return
-      if (quickTimersActiveEntry?.entryId === entry.id) {
-        void setQuickTimersActiveEntry(current => (current?.entryId === entry.id ? null : current))
-      }
-      appToast.success('Clockify entry deleted')
-      invalidateTracking()
-    },
-  })
 
   return (
     <>
@@ -547,7 +519,6 @@ export function ClockifyWidget() {
                 pending={entryTableEntriesQuery.isPending}
                 timeZone={userQuery.data?.settings?.timeZone}
                 onEdit={setEditingEntry}
-                onDelete={setDeletingEntry}
                 onAddTime={setManualEntry}
                 onViewChange={setEntryView}
                 onResume={entry => resumeClockifyEntryMutation.mutate(entry)}
@@ -587,17 +558,6 @@ export function ClockifyWidget() {
           workspaceId={clockifyTimerProject?.workspaceId ?? manualEntry.workspaceId}
           onCancel={() => setManualEntry(null)}
           onSave={interval => createClockifyTimeEntryFromEntry(manualEntry, clockifyTimerProject, interval)}
-        />
-      )}
-      {!!deletingEntry && (
-        <ClockifyEntryDeleteDialog
-          entry={deletingEntry.entry}
-          timeZone={userQuery.data?.settings?.timeZone}
-          pending={deleteEntryMutation.isPending}
-          onCancel={() => setDeletingEntry(null)}
-          onConfirm={() => {
-            if (!deleteEntryMutation.isPending) deleteEntryMutation.mutate(deletingEntry)
-          }}
         />
       )}
     </>
@@ -648,7 +608,6 @@ type ClockifyEntryControls = {
   activeEntryId: string | null
   timeZone?: string
   onEdit: (entry: TimeEntryWithRatesDtoV1) => void
-  onDelete: (entry: SyncedClockifyTimeEntry) => void
   onAddTime: (entry: TimeEntryWithRatesDtoV1) => void
   onResume: (entry: TimeEntryWithRatesDtoV1) => void
   onStop: (entry: TimeEntryWithRatesDtoV1) => void
@@ -666,9 +625,11 @@ type ClockifyEntriesProps = ClockifyEntryControls & {
   onViewChange: (view: ClockifyEntryView) => void
 }
 
-function ClockifyEntries(props: ClockifyEntriesProps) {
-  const { entries, view, groupSort, onGroupSortChange, pending, onViewChange, monthStart, ...controls } = props
-  const { activeEntryId } = controls
+export function ClockifyEntries(props: ClockifyEntriesProps) {
+  const { entries, view, groupSort, onGroupSortChange, pending, onViewChange, monthStart, ...actions } = props
+  const { activeEntryId } = actions
+  const deletion = useEntryDeletion(entries, activeEntryId)
+  const controls = { ...actions, deletion: deletion.controls }
   const { timers } = useDashboardTimers()
   // A pending range read can still contain rows from the previous view.
   const workGroups = useMemo(
@@ -728,6 +689,7 @@ function ClockifyEntries(props: ClockifyEntriesProps) {
       ) : (
         <ClockifyEntriesTable {...controls} entries={visibleEntries} includeDate={view !== 'today'} />
       )}
+      {!!deletion.dialog && <ClockifyEntryDeleteDialog {...deletion.dialog} timeZone={actions.timeZone} />}
       {paginated && lastPage > 0 && (
         <div className="join justify-self-end" role="group" aria-label="Clockify entry pages">
           <button
@@ -762,10 +724,10 @@ function ClockifyGroupSortControls(props: ClockifyGroupSortControlsProps) {
   const action = descending ? 'Sort groups ascending' : 'Sort groups descending'
 
   return (
-    <div className="join" role="group" aria-label="Work item sorting">
+    <div className="flex items-center gap-1" role="group" aria-label="Work item sorting">
       <select
         aria-label="Sort work items by"
-        className="select select-sm join-item w-36"
+        className="select select-sm w-36"
         value={sort.by}
         onChange={event => onChange({ ...sort, by: event.currentTarget.value as ClockifyGroupSort['by'] })}>
         <option value="recency">Recency</option>
@@ -774,7 +736,7 @@ function ClockifyGroupSortControls(props: ClockifyGroupSortControlsProps) {
       </select>
       <button
         type="button"
-        className="btn btn-square btn-sm join-item"
+        className="btn btn-square btn-ghost btn-sm"
         aria-label={action}
         title={action}
         onClick={() => onChange({ ...sort, direction: descending ? 'asc' : 'desc' })}>
@@ -784,9 +746,13 @@ function ClockifyGroupSortControls(props: ClockifyGroupSortControlsProps) {
   )
 }
 
+type ClockifyRowControls = ClockifyEntryControls & {
+  deletion: ReturnType<typeof useEntryDeletion>['controls']
+}
+
 type ClockifyWorkSectionProps = {
   group: ClockifyWorkGroup
-  controls: ClockifyEntryControls
+  controls: ClockifyRowControls
 }
 
 function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
@@ -825,7 +791,7 @@ function ClockifyWorkSection(props: ClockifyWorkSectionProps) {
   )
 }
 
-type ClockifyEntriesTableProps = ClockifyEntryControls & {
+type ClockifyEntriesTableProps = ClockifyRowControls & {
   entries: ClockifyGroupRow[]
   includeDate: boolean
 }
@@ -837,7 +803,7 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
     includeDate,
     timeZone,
     onEdit,
-    onDelete,
+    deletion,
     onAddTime,
     onResume,
     onStop,
@@ -853,7 +819,7 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
           <col className="w-full" />
           <col className={includeDate ? 'w-56' : 'w-48'} />
           <col className="w-24" />
-          <col className="w-20" />
+          <col className="w-24" />
         </colgroup>
         <thead>
           <tr>
@@ -863,7 +829,7 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
             <th className="w-full min-w-0">Entry</th>
             <th className="whitespace-nowrap">{includeDate ? 'Date & time' : 'Time'}</th>
             <th className="whitespace-nowrap">Duration</th>
-            <th className="w-20 min-w-20 text-center">
+            <th className="w-24 min-w-24 text-center">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
@@ -930,26 +896,21 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
                       'n/a'
                     )}
                   </td>
-                  <td className="w-20 min-w-20 text-center">
-                    <div className="join" role="group" aria-label="Entry actions">
-                      <button
-                        className="btn btn-square btn-ghost btn-primary btn-xs join-item"
-                        type="button"
-                        aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                        title="Edit entry"
-                        disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
-                        onClick={() => onEdit(syncedEntry.entry)}>
-                        <IconPencil className="size-3.5" />
-                      </button>
-                      <button
-                        className="btn btn-square btn-ghost btn-error btn-xs join-item"
-                        type="button"
-                        aria-label={`Delete ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
-                        title="Delete entry"
-                        onClick={() => onDelete(syncedEntry)}>
-                        <IconTrash className="size-3.5" />
-                      </button>
-                    </div>
+                  <td className="w-24 min-w-24 text-center">
+                    {isCompletedEntry(syncedEntry, activeEntryId) && (
+                      <div className="inline-flex items-center gap-1" role="group" aria-label="Entry actions">
+                        <button
+                          className="btn btn-square btn-ghost text-primary hover:bg-primary/10 btn-sm"
+                          type="button"
+                          aria-label={`Edit ${getClockifyTimeEntryTitle(syncedEntry.entry)}`}
+                          title="Edit entry"
+                          disabled={!syncedEntry.entry.id || !syncedEntry.entry.workspaceId}
+                          onClick={() => onEdit(syncedEntry.entry)}>
+                          <IconPencil className="size-4" />
+                        </button>
+                        <ClockifyEntryDeleteButton row={syncedEntry} deletion={deletion} />
+                      </div>
+                    )}
                   </td>
                 </tr>
               ),
@@ -967,8 +928,177 @@ function ClockifyEntriesTable(props: ClockifyEntriesTableProps) {
   )
 }
 
+function isCompletedEntry(row: SyncedClockifyTimeEntry, activeEntryId: string | null) {
+  const { id, entry } = row
+  return id !== activeEntryId && !!entry.timeInterval?.end
+}
+
+function useEntryDeletion(entries: SyncedClockifyTimeEntry[], activeEntryId: string | null) {
+  const [selectedIds, setSelectedIds] = useState(() => new Set<string>())
+  const [target, setTarget] = useState<'selection' | { id: string } | null>(null)
+  const selected = useMemo(
+    () =>
+      selectedIds.size ? entries.filter(row => selectedIds.has(row.id) && isCompletedEntry(row, activeEntryId)) : [],
+    [entries, selectedIds, activeEntryId],
+  )
+  useEffect(() => {
+    if (selected.length !== selectedIds.size) setSelectedIds(new Set(selected.map(row => row.id)))
+  }, [selected, selectedIds])
+
+  function toggle(id: string) {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const cancelSelection = useCallback(() => setSelectedIds(new Set()), [])
+  useHotkeys(
+    [
+      [
+        'Escape',
+        () => {
+          if (selected.length && !document.querySelector('dialog[open]')) cancelSelection()
+        },
+        { preventDefault: false },
+      ],
+    ],
+    ['INPUT', 'TEXTAREA'],
+  )
+
+  const toastId = useRef<string | number>(undefined)
+  const selecting = selected.length > 0
+  useEffect(() => {
+    if (!selecting) return
+    return () => {
+      if (toastId.current) appToast.dismiss(toastId.current)
+      toastId.current = undefined
+    }
+  }, [selecting])
+  useEffect(() => {
+    if (!selected.length) return
+    toastId.current = appToast.error(`${selected.length} ${selected.length === 1 ? 'entry' : 'entries'} selected`, {
+      ...(toastId.current && { id: toastId.current }),
+      duration: Infinity,
+      // Keep the rightmost column of trash buttons reachable.
+      position: 'bottom-center',
+      icon: <IconTrash className="size-5" />,
+      action: { label: 'Delete', onClick: () => setTarget('selection') },
+      onCancel: cancelSelection,
+    })
+  }, [selected.length, cancelSelection])
+
+  const mutation = useMutation({
+    mutationFn: deleteClockifyEntries,
+    // Never queue a confirmed deletion for a later connection.
+    networkMode: 'always',
+    onError(error, requested) {
+      appToast.error(requested.length === 1 ? 'Could not delete Clockify entry' : 'Could not delete Clockify entries', {
+        description: getErrorMessage(error),
+      })
+    },
+    async onSuccess(result, requested) {
+      const { deletedIds, refreshFailed } = await applyClockifyDeletions(result)
+      const failure = result.failedBatch?.message
+      if (!result.failedBatch) invalidateTracking()
+      setSelectedIds(current => new Set([...current].filter(id => !deletedIds.has(id))))
+      if (deletedIds.size === requested.length) {
+        appToast.success(
+          requested.length === 1 ? 'Clockify entry deleted' : `Deleted ${requested.length} Clockify entries`,
+        )
+      } else if (requested.length === 1) {
+        appToast.error('Could not confirm deletion of the Clockify entry', { description: failure })
+      } else {
+        const message = refreshFailed
+          ? `Clockify confirmed ${deletedIds.size} of ${requested.length} deletions`
+          : `Deleted ${deletedIds.size} of ${requested.length} Clockify entries`
+        appToast.error(message, { description: failure })
+      }
+      if (refreshFailed) appToast.warning('Could not refresh Clockify after deletion. Sync to update the display.')
+    },
+    onSettled() {
+      setTarget(null)
+    },
+  })
+  const targets = mutation.isPending
+    ? mutation.variables
+    : target === 'selection'
+      ? selected
+      : target
+        ? entries.filter(row => row.id === target.id && isCompletedEntry(row, activeEntryId))
+        : []
+  useEffect(() => {
+    if (target && !targets.length) setTarget(null)
+  }, [target, targets.length])
+  return {
+    controls: { selectedIds, toggle, open: (id: string) => setTarget({ id }) },
+    dialog: targets.length
+      ? {
+          entries: targets,
+          pending: mutation.isPending,
+          onCancel: () => setTarget(null),
+          onConfirm: () => {
+            if (!mutation.isPending) mutation.mutate(targets)
+          },
+        }
+      : null,
+  }
+}
+
+type ClockifyEntryDeleteButtonProps = {
+  row: SyncedClockifyTimeEntry
+  deletion: ClockifyRowControls['deletion']
+}
+
+function ClockifyEntryDeleteButton(props: ClockifyEntryDeleteButtonProps) {
+  const { row, deletion } = props
+  const selecting = deletion.selectedIds.size > 0
+  const selected = deletion.selectedIds.has(row.id)
+  const held = useRef(false)
+  const press = useLongPress(
+    () => {
+      held.current = true
+      deletion.toggle(row.id)
+    },
+    { threshold: 500, cancelOnMove: true },
+  )
+  const action = selecting ? (selected ? 'Deselect' : 'Select') : 'Delete'
+  return (
+    <button
+      {...press}
+      type="button"
+      className={`btn btn-square btn-sm ${selected ? 'btn-error' : 'btn-ghost text-error hover:bg-error/10'}`}
+      aria-label={`${action} ${getClockifyTimeEntryTitle(row.entry)}`}
+      aria-pressed={selecting ? selected : undefined}
+      title={selecting ? `${action} entry` : 'Delete entry · Hold or press Shift+F10 to select multiple entries'}
+      onPointerDown={() => {
+        held.current = false
+      }}
+      onMouseDown={event => {
+        if (!selecting && event.button === 0 && !event.ctrlKey) press.onMouseDown?.(event)
+      }}
+      onTouchStart={selecting ? undefined : press.onTouchStart}
+      onKeyDown={event => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault()
+          if (!event.repeat) deletion.toggle(row.id)
+        }
+      }}
+      onClick={event => {
+        // The release after a long press also dispatches a click.
+        if (held.current && event.detail !== 0) return
+        if (selecting) deletion.toggle(row.id)
+        else deletion.open(row.id)
+      }}>
+      <IconTrash className="size-4" />
+    </button>
+  )
+}
+
 type ClockifyEntryDeleteDialogProps = {
-  entry: TimeEntryWithRatesDtoV1
+  entries: SyncedClockifyTimeEntry[]
   timeZone?: string
   pending: boolean
   onCancel: () => void
@@ -976,7 +1106,9 @@ type ClockifyEntryDeleteDialogProps = {
 }
 
 function ClockifyEntryDeleteDialog(props: ClockifyEntryDeleteDialogProps) {
-  const { entry, timeZone, pending, onCancel, onConfirm } = props
+  const { entries, timeZone, pending, onCancel, onConfirm } = props
+  const entry = entries.length === 1 ? entries[0].entry : null
+  const totalMs = entries.reduce((sum, row) => sum + (entryDurationMs(row.entry) ?? 0), 0)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
@@ -995,34 +1127,36 @@ function ClockifyEntryDeleteDialog(props: ClockifyEntryDeleteDialogProps) {
       <div className="modal-box grid max-w-lg gap-5 rounded-lg">
         <div className="grid gap-1">
           <h3 id={titleId} className="text-lg leading-7 font-semibold">
-            Delete Clockify entry?
+            {entry ? 'Delete Clockify entry?' : `Delete ${entries.length} Clockify entries?`}
           </h3>
-          <p className="text-base-content/60 text-sm">This permanently deletes the entry from Clockify.</p>
-        </div>
-        <div className="grid gap-1">
-          <p className="text-sm wrap-anywhere">{getClockifyTimeEntryTitle(entry)}</p>
-          <p className="text-base-content/60 text-xs tabular-nums">
-            {formatEntryTimeRange(entry.timeInterval?.start, entry.timeInterval?.end, true, timeZone)} ·{' '}
-            {formatEntryDuration(entry)}
+          <p className="text-base-content/60 text-sm">
+            {entry
+              ? 'This permanently deletes the entry from Clockify.'
+              : `This permanently deletes ${formatShortDuration(totalMs)} of tracked time from Clockify.`}
           </p>
         </div>
+        {!!entry && (
+          <div className="grid gap-1">
+            <p className="text-sm wrap-anywhere">{getClockifyTimeEntryTitle(entry)}</p>
+            <p className="text-base-content/60 text-xs tabular-nums">
+              {formatEntryTimeRange(entry.timeInterval?.start, entry.timeInterval?.end, true, timeZone)} ·{' '}
+              {formatEntryDuration(entry)}
+            </p>
+          </div>
+        )}
         <div className="modal-action mt-0">
           <button className="btn btn-ghost" type="button" autoFocus disabled={pending} onClick={onCancel}>
             Cancel
           </button>
           <button className="btn btn-error" type="button" disabled={pending} onClick={onConfirm}>
             {pending && <span className="loading loading-spinner loading-xs" />}
-            {pending ? 'Deleting…' : 'Delete entry'}
+            {pending ? 'Deleting…' : entry ? 'Delete entry' : `Delete ${entries.length} entries`}
           </button>
         </div>
       </div>
-      <button
-        className="modal-backdrop"
-        type="button"
-        aria-label="Cancel deletion"
-        disabled={pending}
-        onClick={onCancel}
-      />
+      <form className="modal-backdrop" method="dialog">
+        <button type="submit" aria-label="Cancel deletion" disabled={pending} />
+      </form>
     </dialog>
   )
 }
@@ -1156,15 +1290,16 @@ function formatEntryTimeRange(
     .join(' - ')
 }
 
-function formatEntryDuration(entry: TimeEntryWithRatesDtoV1) {
+function entryDurationMs(entry: TimeEntryWithRatesDtoV1) {
   const start = parseDate(entry.timeInterval?.start)
   const end = parseDate(entry.timeInterval?.end)
+  if (!start || !end) return null
+  return Math.max(0, end.getTime() - start.getTime())
+}
 
-  if (!start) {
-    return 'n/a'
-  }
-
-  return formatShortDuration(Math.max(0, (end?.getTime() ?? Date.now()) - start.getTime()))
+function formatEntryDuration(entry: TimeEntryWithRatesDtoV1) {
+  const duration = entryDurationMs(entry)
+  return duration === null ? 'n/a' : formatShortDuration(duration)
 }
 
 function clockifyWidgetLog(message: string, details?: unknown) {
