@@ -2,17 +2,17 @@ import type { ReactNode } from 'react'
 
 import { IconAlertTriangle, IconCheck, IconInfoCircle, IconX } from '@tabler/icons-react'
 import { revealItemInDir } from '@tauri-apps/plugin-opener'
-import { toast, Toaster } from 'sonner'
+import { type ExternalToast, toast, Toaster } from 'sonner'
 
 type AppToastLevel = 'error' | 'info' | 'success' | 'warning'
 
-type AppToastOptions = {
+type AppToastOptions = Pick<ExternalToast, 'id' | 'duration' | 'position' | 'icon'> & {
   action?: {
     label: ReactNode
     onClick: () => Promise<void> | void
   }
+  onCancel?: () => void
   description?: ReactNode
-  duration?: number
 }
 
 export function AppToaster() {
@@ -20,6 +20,7 @@ export function AppToaster() {
 }
 
 export const appToast = {
+  dismiss: toast.dismiss,
   downloaded: showDownloadToast,
   error: (message: ReactNode, options?: AppToastOptions) => showAppToast('error', message, options),
   info: (message: ReactNode, options?: AppToastOptions) => showAppToast('info', message, options),
@@ -45,35 +46,41 @@ function showDownloadToast(message: string, path: string | undefined) {
   })
 }
 
-function showAppToast(level: AppToastLevel, message: ReactNode, options?: AppToastOptions) {
+function showAppToast(level: AppToastLevel, message: ReactNode, options: AppToastOptions = {}) {
+  const { action, onCancel, description, icon, ...toastOptions } = options
   return toast.custom(
     toastId => (
-      <div className={`alert ${getAlertClassName(level)} max-w-sm items-start shadow-lg`}>
-        {getToastIcon(level)}
+      <div
+        role="alert"
+        className={`alert ${getAlertClassName(level)} max-w-sm ${onCancel ? 'gap-2' : 'items-start'} shadow-lg`}>
+        {icon ?? getToastIcon(level)}
         <div className="min-w-0">
           <div className="text-sm leading-5 font-medium">{message}</div>
-          {!!options?.description && <div className="mt-1 text-xs leading-5">{options.description}</div>}
+          {!!description && <div className="mt-1 text-xs leading-5">{description}</div>}
         </div>
-        {!!options?.action && (
-          <button
-            className="btn btn-sm ml-2"
-            type="button"
-            onClick={() => {
-              void options.action?.onClick()
-            }}>
-            {options.action.label}
-          </button>
-        )}
-        <button
-          className="btn btn-square btn-ghost btn-xs ml-auto"
-          style={{ color: 'inherit' }}
-          type="button"
-          onClick={() => toast.dismiss(toastId)}>
-          <IconX className="size-4" />
-        </button>
+        <div className="flex items-center gap-2">
+          {!!action && (
+            <button className="btn btn-sm" type="button" onClick={action.onClick}>
+              {action.label}
+            </button>
+          )}
+          {onCancel ? (
+            <button className="btn btn-ghost btn-sm text-inherit" type="button" onClick={onCancel}>
+              Cancel
+            </button>
+          ) : (
+            <button
+              className="btn btn-square btn-ghost btn-xs text-inherit"
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={() => toast.dismiss(toastId)}>
+              <IconX className="size-4" />
+            </button>
+          )}
+        </div>
       </div>
     ),
-    { duration: options?.duration },
+    { ...toastOptions, dismissible: !onCancel },
   )
 }
 
