@@ -34,10 +34,15 @@ export function readTrackedTimers(userId: string) {
 export function removeClockifyTimerReference(entry: TimeEntryWithRatesDtoV1) {
   const { id, userId, workspaceId } = entry
   if (!id || !userId || !workspaceId) return Promise.resolve(0)
+  return removeClockifyTimerReferences({ userId, workspaceId }, new Set([id]))
+}
+
+export function removeClockifyTimerReferences(scope: ClockifyScope, ids: ReadonlySet<string>) {
+  const { userId, workspaceId } = scope
   return db.trackedTimers
     .where('[userId+workspaceId]')
     .equals([userId, workspaceId])
-    .filter(timer => timer.mode === 'clockify' && timer.entryId === id)
+    .filter(timer => timer.mode === 'clockify' && !!timer.entryId && ids.has(timer.entryId))
     .delete()
 }
 

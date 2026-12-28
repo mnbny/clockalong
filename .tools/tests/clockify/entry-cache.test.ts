@@ -43,14 +43,16 @@ test('deletion removes scoped rows and references without letting an older sync 
   const removed = entry('removed', 'ref:linear:acme:TEST-1')
   const otherScope = { ...scope, workspaceId: 'other-workspace' }
   await c.upsert(removed, scope)
+  await c.upsert(entry('also-removed', 'ref:linear:acme:TEST-2'), scope)
   await c.upsert({ ...removed, workspaceId: otherScope.workspaceId }, otherScope)
   await c.upsert(entry('kept'), scope)
   const pendingSync = c.beginSync()
   const revision = await c.getRevision()
 
-  await expect(c.remove(removed.id!, scope)).resolves.toBe(true)
+  await expect(c.remove([removed.id!, 'also-removed'], scope)).resolves.toBe(true)
   await expect(c.reconcile(scope, [removed], start, end, end, pendingSync, revision)).rejects.toThrow('superseded')
   expect(await c.database.clockifyEntries.get([scope.userId, scope.workspaceId, removed.id!])).toBeUndefined()
+  expect(await c.database.clockifyEntries.get([scope.userId, scope.workspaceId, 'also-removed'])).toBeUndefined()
   expect(await c.database.clockifyEntries.get([scope.userId, scope.workspaceId, 'kept'])).toBeDefined()
   expect(await c.database.clockifyEntryRefs.toArray()).toMatchObject([{ ...otherScope, entryId: removed.id }])
   expect(await c.database.clockifyEntries.get([otherScope.userId, otherScope.workspaceId, removed.id!])).toBeDefined()

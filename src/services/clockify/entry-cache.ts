@@ -162,13 +162,15 @@ export function createClockifyEntryCache(database: DB) {
     })
   }
 
-  async function remove(id: string, scope: ClockifyScope, expectedLifecycle = lifecycle) {
+  async function remove(ids: string[], scope: ClockifyScope, expectedLifecycle = lifecycle) {
+    const { userId, workspaceId } = scope
     return database.transaction('rw', entries, refs, meta, async () => {
       if (lifecycle !== expectedLifecycle) return false
-      // A sync that started before deletion must not restore the removed row.
+      // A sync that started before deletion must not restore the removed rows.
       ++generation
-      await refs.where('[userId+workspaceId+entryId]').equals([scope.userId, scope.workspaceId, id]).delete()
-      await entries.delete([scope.userId, scope.workspaceId, id])
+      const keys: [string, string, string][] = ids.map(id => [userId, workspaceId, id])
+      await refs.where('[userId+workspaceId+entryId]').anyOf(keys).delete()
+      await entries.bulkDelete(keys)
       await bumpRevision()
       if (lifecycle !== expectedLifecycle) throw new Error('Clockify account changed during cache write')
       return true
